@@ -1,13 +1,9 @@
-import { existsSync } from "node:fs";
-import { homedir } from "node:os";
-import { join } from "node:path";
-import {
-  Codex,
-  type ModelReasoningEffort,
-  type ThreadOptions,
-  type TurnOptions,
-} from "@openai/codex-sdk";
 import { z } from "incur";
+import {
+  runCopilotTurn,
+  type CopilotTurnOptions,
+  type CopilotTurnResult,
+} from "./copilot.js";
 import { CodexSecurityError } from "./errors.js";
 
 type Finding = { occurrenceId: string } & Record<string, unknown>;
@@ -17,21 +13,13 @@ export interface ScanComparisonInput {
   after: readonly Finding[];
 }
 
-interface ComparisonCodex {
-  startThread(options: ThreadOptions): {
-    run(
-      input: string,
-      options: TurnOptions,
-    ): Promise<{ finalResponse: string }>;
-  };
-}
-
 export interface ScanComparisonOptions {
   allowHistoricalUncertainty?: boolean;
-  codex?: ComparisonCodex;
+  copilotPath?: string;
   environment?: NodeJS.ProcessEnv;
   model?: string;
-  reasoningEffort?: ModelReasoningEffort;
+  reasoningEffort?: "low" | "medium" | "high" | "xhigh";
+  runCopilotTurn?: (options: CopilotTurnOptions) => Promise<CopilotTurnResult>;
   signal?: AbortSignal;
   workingDirectory?: string;
 }
@@ -70,41 +58,21 @@ export async function matchScanFindings(
   input: ScanComparisonInput,
   options: ScanComparisonOptions = {},
 ): Promise<ScanComparisonResult> {
-  const codex =
-    options.codex ??
-    new Codex({
-      env: comparisonEnvironment(options.environment),
-      config: {
-        allow_login_shell: false,
-        "features.apps": false,
-        "features.code_mode": false,
-        "features.code_mode_only": false,
-        "features.js_repl": false,
-        "features.multi_agent": false,
-        "features.multi_agent_v2": false,
-        "features.plugins": false,
-        "features.shell_tool": false,
-        "features.unified_exec": false,
-        shell_environment_policy: {
-          inherit: "core",
-          ignore_default_excludes: false,
-          exclude: ["CODEX_HOME", "*KEY*", "*SECRET*", "*TOKEN*"],
-        },
-      },
-    });
-  const thread = codex.startThread({
-    ...(options.model === undefined ? {} : { model: options.model }),
-    modelReasoningEffort: options.reasoningEffort ?? "medium",
-    sandboxMode: "read-only",
-    approvalPolicy: "never",
-    networkAccessEnabled: false,
-    webSearchMode: "disabled",
+  const turn = await (options.runCopilotTurn ?? runCopilotTurn)({
+    executable: options.copilotPath,
     workingDirectory: options.workingDirectory ?? process.cwd(),
-    skipGitRepoCheck: true,
-  });
-  const turn = await thread.run(comparisonPrompt(input), {
-    outputSchema: z.toJSONSchema(comparisonSchema, { target: "openapi-3.0" }),
-    ...(options.signal === undefined ? {} : { signal: options.signal }),
+    environment: comparisonEnvironment(options.environment),
+    model: options.model,
+    reasoningEffort: options.reasoningEffort ?? "medium",
+    prompt: [
+      comparisonPrompt(input),
+      "Return JSON only, matching this JSON Schema:",
+      JSON.stringify(
+        z.toJSONSchema(comparisonSchema, { target: "openapi-3.0" }),
+      ),
+    ].join("\n"),
+    signal: options.signal,
+    permissionPolicy: "deny-all",
   });
   let response: unknown;
   try {
@@ -137,27 +105,11 @@ function comparisonPrompt(input: ScanComparisonInput): string {
 function comparisonEnvironment(
   source: NodeJS.ProcessEnv = process.env,
 ): Record<string, string> {
-  const environment = Object.fromEntries(
+  return Object.fromEntries(
     Object.entries(source).filter(
       (entry): entry is [string, string] => entry[1] !== undefined,
     ),
   );
-  const configuredHome = environment["CODEX_HOME"]?.trim();
-  const codexHome = configuredHome
-    ? configuredHome === "~"
-      ? homedir()
-      : configuredHome.startsWith("~/")
-        ? join(homedir(), configuredHome.slice(2))
-        : configuredHome
-    : join(homedir(), ".codex");
-  if (existsSync(join(codexHome, "auth.json"))) {
-    for (const key of Object.keys(environment)) {
-      if (["OPENAI_API_KEY", "CODEX_API_KEY"].includes(key.toUpperCase())) {
-        delete environment[key];
-      }
-    }
-  }
-  return environment;
 }
 
 function validateComparison(

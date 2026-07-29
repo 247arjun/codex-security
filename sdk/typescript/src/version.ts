@@ -7,8 +7,7 @@ const PACKAGE_VERSIONS = packageVersions(
 
 /** npm-compatible successor to the Python package version 0.1.0b3. */
 export const VERSION = PACKAGE_VERSIONS.package;
-export const CODEX_SDK_VERSION = PACKAGE_VERSIONS.sdk;
-export const CODEX_EXECUTABLE_VERSION = PACKAGE_VERSIONS.executable;
+export const ACP_SDK_VERSION = PACKAGE_VERSIONS.sdk;
 export const BUNDLED_PLUGIN_VERSION = "0.1.14" as const;
 
 const PACKAGE_NAME = "@openai/codex-security";
@@ -165,7 +164,6 @@ function isNewerVersion(latest: string, current: string): boolean {
 function packageVersions(url: URL): {
   package: string;
   sdk: string;
-  executable: string;
 } {
   try {
     const manifest: unknown = JSON.parse(readFileSync(url, "utf8"));
@@ -184,22 +182,13 @@ function packageVersions(url: URL): {
       throw new Error("dependencies must be an object");
     }
     const sdk =
-      "@openai/codex-sdk" in dependencies
-        ? dependencies["@openai/codex-sdk"]
+      "@agentclientprotocol/sdk" in dependencies
+        ? dependencies["@agentclientprotocol/sdk"]
         : undefined;
-    const executable =
-      "@openai/codex" in dependencies
-        ? dependencies["@openai/codex"]
-        : undefined;
-    if (
-      typeof sdk !== "string" ||
-      sdk.length === 0 ||
-      typeof executable !== "string" ||
-      executable.length === 0
-    ) {
-      throw new Error("Codex dependencies must have non-empty versions");
+    if (typeof sdk !== "string" || sdk.length === 0) {
+      throw new Error("The ACP SDK dependency must have a non-empty version");
     }
-    return { package: manifest.version, sdk, executable };
+    return { package: manifest.version, sdk };
   } catch (error) {
     throw new Error("Unable to read Codex Security package versions.", {
       cause: error,

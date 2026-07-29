@@ -1,40 +1,33 @@
 # Codex Security
 
-`@openai/codex-security` is a CLI and TypeScript SDK for finding, validating, and fixing security vulnerabilities in your code. Scan repositories, review changes, track findings over time, and run security checks in CI.
+`@openai/codex-security` is a CLI and TypeScript SDK for finding, validating,
+and fixing security vulnerabilities in code. It runs inference through the
+locally installed GitHub Copilot CLI; this package does not accept or manage
+OpenAI API keys.
 
-**[Documentation](http://learn.chatgpt.com/docs/security/cli)**
+## Requirements
 
-## Quick start
+- Node.js 22 or later
+- Python 3.10 or later
+- A current `copilot` executable on `PATH`
+- An authenticated Copilot CLI session
 
-Requires Node.js 22 or later, Python 3.10 or later, and access to Codex Security.
+Install and authenticate
+[GitHub Copilot CLI](https://docs.github.com/copilot/how-tos/copilot-cli/set-up-copilot-cli),
+then install Codex Security:
 
 ```bash
+copilot login
 npm install @openai/codex-security
-npx codex-security login
 npx codex-security scan .
 ```
 
-For CI, set `OPENAI_API_KEY` instead of signing in.
+Copilot owns authentication, model access, and inference. `OPENAI_API_KEY` and
+`CODEX_API_KEY` are not read by Codex Security.
 
-If both a ChatGPT sign-in and an API key are available, interactive scans ask
-which credential to use. CI and other noninteractive scans keep the existing
-API-key precedence. Select a credential explicitly when needed:
-
-```bash
-npx codex-security scan . --auth chatgpt
-npx codex-security scan . --auth api-key
-```
-
-To make your ChatGPT sign-in the automatic default, unset any configured API
-keys:
-
-```bash
-unset OPENAI_API_KEY CODEX_API_KEY
-```
-
-Scan history is stored in the Codex Security workbench state directory. If that
-directory cannot be written, set `CODEX_SECURITY_STATE_DIR` to a writable
-directory outside the repository.
+Scan history is stored in the Codex Security workbench state directory. Set
+`CODEX_SECURITY_STATE_DIR` to a writable directory outside the repository when
+needed.
 
 ## TypeScript SDK
 
@@ -42,10 +35,16 @@ directory outside the repository.
 import { CodexSecurity } from "@openai/codex-security";
 
 const security = new CodexSecurity();
-const result = await security.run(".");
-
-console.log(result.reportPath);
-await security.close();
+try {
+  const result = await security.run(".");
+  console.log(result.reportPath);
+} finally {
+  await security.close();
+}
 ```
 
-For installation, authentication, scan options, and CI setup, see the [official documentation](http://learn.chatgpt.com/docs/security/cli).
+The SDK starts `copilot --acp --stdio`, loads the bundled security plugin
+directly, and validates the canonical artifacts after Copilot finishes. Copilot
+permissions are tool-oriented rather than a filesystem sandbox: scan sessions
+allow the read, edit, search, and command tools needed by the workflow, while
+finding-comparison sessions deny all tool permission requests.

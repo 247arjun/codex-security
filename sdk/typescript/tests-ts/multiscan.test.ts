@@ -205,36 +205,6 @@ describe("multiscan", () => {
     ]);
   });
 
-  test("records each completed scan's cost in the resumable ledger", async () => {
-    const paths = await fixture();
-    const source = await repository(paths.root, "priced");
-    await writeFile(
-      paths.input,
-      `id,repository,revision\npriced,${source.path},${source.revision}\n`,
-    );
-    const cost = {
-      model: "gpt-5.6-sol",
-      inputTokens: 1_250,
-      cachedInputTokens: 200,
-      cacheWriteInputTokens: 0,
-      outputTokens: 30,
-      estimatedUsd: 0.00625,
-    };
-
-    const summary = await runMultiscan(
-      options(
-        paths,
-        client(async (_repository, scanOptions = {}) =>
-          Object.assign(await completedScan(scanOptions.outputDir!), { cost }),
-        ),
-      ),
-    );
-
-    expect(await results(summary.resultsPath)).toMatchObject([
-      { id: "priced", status: "completed", cost },
-    ]);
-  });
-
   test("rejects malformed CSV and duplicate headers before starting scans", async () => {
     const paths = await fixture();
     const source = await repository(paths.root, "csv");

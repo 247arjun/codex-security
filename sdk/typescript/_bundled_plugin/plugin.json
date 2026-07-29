@@ -1,0 +1,14 @@
+{
+  "name": "codex-security",
+  "description": "Security scanning workflows for repositories and diffs.",
+  "version": "0.1.14",
+  "author": {
+    "name": "OpenAI"
+  },
+  "homepage": "https://github.com/openai/codex-security",
+  "repository": "https://github.com/openai/codex-security",
+  "license": "Apache-2.0",
+  "keywords": ["security", "code-review", "appsec"],
+  "category": "Security",
+  "skills": "skills/"
+}

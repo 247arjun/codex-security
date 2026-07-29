@@ -150,8 +150,7 @@ def state_dir() -> Path:
     state_dir = os.environ.get("CODEX_SECURITY_STATE_DIR")
     if state_dir:
         return Path(state_dir).expanduser().resolve()
-    codex_home = Path(os.environ.get("CODEX_HOME", "~/.codex")).expanduser()
-    return (codex_home / "state" / "plugins" / "codex-security").resolve()
+    return Path("~/.codex-security").expanduser().resolve()
 
 
 def database_path() -> Path:
@@ -625,7 +624,7 @@ def workbench_completion_binding(scan: sqlite3.Row, completed_at: str) -> dict[s
     contract = scan_contract(scan)
     target_contract = contract["target"]
     plugin_manifest = read_json_object(
-        Path(__file__).resolve().parent.parent / ".codex-plugin" / "plugin.json"
+        Path(__file__).resolve().parent.parent / "plugin.json"
     )
     plugin_version = plugin_manifest.get("version")
     if not isinstance(plugin_version, str) or not plugin_version:

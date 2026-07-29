@@ -152,7 +152,7 @@ assert.equal(
   `Packed npm tarball is not a regular file: ${archive}.`,
 );
 
-const publicPluginManifest = ".codex-plugin/plugin.json";
+const publicPluginManifest = "plugin.json";
 assert.ok(
   Array.isArray(pluginContract.externalOwnedExact) &&
     pluginContract.externalOwnedExact.includes(publicPluginManifest),

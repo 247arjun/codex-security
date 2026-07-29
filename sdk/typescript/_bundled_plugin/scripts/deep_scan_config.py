@@ -24,12 +24,14 @@ CONFIG_KEYS = {
 }
 
 
-def codex_home() -> Path:
-    return Path(os.environ.get("CODEX_HOME", "~/.codex")).expanduser()
+def state_dir() -> Path:
+    return Path(
+        os.environ.get("CODEX_SECURITY_STATE_DIR", "~/.codex-security")
+    ).expanduser()
 
 
 def config_path() -> Path:
-    return codex_home() / "codex-security" / "config.toml"
+    return state_dir() / "config.toml"
 
 
 def resolve_deep_scan_config(available_parallelism: int) -> dict[str, int]:

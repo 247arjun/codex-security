@@ -6,9 +6,9 @@ import { INTEGRATION_TARGET } from "./plugin-root.js";
 
 const REPOSITORY_ROOT = fileURLToPath(new URL("../../..", import.meta.url));
 
-if (process.env["CODEX_SECURITY_INTEGRATION"] === "1") {
+if (process.env["CODEX_SECURITY_COPILOT_INTEGRATION"] === "1") {
   test(
-    "real Codex and unchanged-plugin integration smoke",
+    "real Copilot CLI and bundled-plugin integration smoke",
     async () => {
       const client = new CodexSecurity();
       let scanDir: string | null = null;
@@ -29,5 +29,5 @@ if (process.env["CODEX_SECURITY_INTEGRATION"] === "1") {
     { timeout: 10 * 60_000 },
   );
 } else {
-  test.skip("real Codex and unchanged-plugin integration smoke", () => {});
+  test.skip("real Copilot CLI and bundled-plugin integration smoke", () => {});
 }

@@ -1,9 +1,8 @@
 import { execFile as execFileCallback } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { constants, existsSync, type Stats } from "node:fs";
+import { constants, type Stats } from "node:fs";
 import {
   chmod,
-  copyFile,
   lstat,
   mkdir,
   mkdtemp,
@@ -15,25 +14,13 @@ import {
   rm,
   rmdir,
   stat,
-  writeFile,
 } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
-import { createRequire } from "node:module";
-import {
-  basename,
-  dirname,
-  extname,
-  isAbsolute,
-  join,
-  relative,
-  resolve,
-  sep,
-} from "node:path";
+import { basename, dirname, extname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { crc32 } from "node:zlib";
 import extractZip from "extract-zip";
-import { parse } from "smol-toml";
 import {
   CodexSecurityError,
   OutputDirectoryError,
@@ -45,7 +32,6 @@ import { resolveTrustedExecutable } from "./trusted-executable.js";
 
 const execFile = promisify(execFileCallback);
 
-export const MARKETPLACE_NAME = "codex-security-sdk";
 export const PLUGIN_NAME = "codex-security";
 
 const MAX_ZIP_ENTRIES = 4_096;
@@ -53,23 +39,13 @@ const MAX_ZIP_CENTRAL_DIRECTORY = 16 * 1024 * 1024;
 const MAX_ZIP_ENTRY_SIZE = 128 * 1024 * 1024;
 const MAX_ZIP_EXPANDED_SIZE = 512 * 1024 * 1024;
 const MAX_PLUGIN_MANIFEST_SIZE = 1024 * 1024;
-const MAX_PLUGIN_COPY_ENTRIES = 4_096;
-const MAX_PLUGIN_COPY_FILE_SIZE = 128 * 1024 * 1024;
-const MAX_PLUGIN_COPY_SIZE = 512 * 1024 * 1024;
 const MODEL_UNSAFE_PATH = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/u;
 
 export interface PluginInstall {
   pluginRoot: string;
-  marketplaceRoot: string;
   installedRoot: string;
-  marketplaceName: typeof MARKETPLACE_NAME;
   name: typeof PLUGIN_NAME;
   version: string;
-}
-
-export interface CodexCommand {
-  command: string;
-  prefixArgs: readonly string[];
 }
 
 export type ProcessEnvironment = Record<string, string | undefined>;
@@ -77,7 +53,6 @@ export type ProcessEnvironment = Record<string, string | undefined>;
 export interface PluginPythonOptions {
   configuredPath?: string;
   environment?: ProcessEnvironment;
-  homeDirectory?: string;
   managedRuntimeRoots?: readonly string[];
   protectedRoot?: string;
   signal?: AbortSignal;
@@ -105,8 +80,7 @@ export function codexSecurityStateDirectory(
   };
   const configured = environmentValue("CODEX_SECURITY_STATE_DIR");
   if (configured !== undefined) return resolve(expandHome(configured));
-  const codexHome = environmentValue("CODEX_HOME") ?? join(homedir(), ".codex");
-  return resolve(expandHome(codexHome), "state", "plugins", "codex-security");
+  return resolve(homedir(), ".codex-security");
 }
 
 export async function preparePersistentScanRoot(
@@ -133,13 +107,7 @@ export async function runWorkbench(
         ...args,
       ],
       {
-        env: Object.fromEntries(
-          Object.entries(options.environment).filter(
-            ([name]) =>
-              name.toUpperCase() !== "OPENAI_API_KEY" &&
-              name.toUpperCase() !== "CODEX_API_KEY",
-          ),
-        ),
+        env: options.environment,
         encoding: "utf8",
         maxBuffer: 4 * 1024 * 1024,
         windowsHide: true,
@@ -423,49 +391,6 @@ export async function createIsolatedHome(
   }
 }
 
-export async function importAmbientAuth(
-  ambientHome: string,
-  isolatedHome: string,
-): Promise<boolean> {
-  const source = join(expandHome(ambientHome), "auth.json");
-  let metadata;
-  try {
-    metadata = await stat(source);
-  } catch (error) {
-    if (nodeErrorCode(error) === "ENOENT") return false;
-    throw new PluginBootstrapError(
-      `Unable to inspect ambient Codex authentication: ${source}`,
-      {
-        cause: error,
-      },
-    );
-  }
-  if (!metadata.isFile()) {
-    return false;
-  }
-  await mkdir(isolatedHome, { recursive: true, mode: 0o700 });
-  const destination = join(isolatedHome, "auth.json");
-  const temporary = join(
-    isolatedHome,
-    `.auth-${process.pid}-${Date.now()}.tmp`,
-  );
-  try {
-    await copyFile(source, temporary, constants.COPYFILE_EXCL);
-    await chmod(temporary, 0o600);
-    await rename(temporary, destination);
-    await chmod(destination, 0o600);
-    return true;
-  } catch (error) {
-    await rm(temporary, { force: true }).catch(() => undefined);
-    throw new PluginBootstrapError(
-      "Unable to copy ambient Codex authentication.",
-      {
-        cause: error,
-      },
-    );
-  }
-}
-
 export async function extractPluginZip(
   archive: string,
   destination: string,
@@ -666,165 +591,10 @@ export async function resolvePluginPath(
   );
 }
 
-export async function createMarketplace(
-  codexHome: string,
-  pluginRoot: string,
-  signal?: AbortSignal,
-): Promise<string> {
-  throwIfSignalAborted(signal);
-  const root = await realpath(pluginRoot);
-  const marketplace = join(codexHome, "sdk-marketplace");
-  const pluginDestination = join(marketplace, "plugins", PLUGIN_NAME);
-  const projectionContract = join(
-    root,
-    ".internal",
-    "external-promotion",
-    "external-projection-contract.json",
-  );
-  if (
-    root === (await bundledPluginRoot()) &&
-    (await isRegularFile(projectionContract))
-  ) {
-    await copyExternalPayload(root, pluginDestination);
-  } else {
-    await copyPluginTree(root, pluginDestination, signal);
-  }
-  throwIfSignalAborted(signal);
-  const manifest = {
-    name: MARKETPLACE_NAME,
-    interface: { displayName: "Codex Security SDK" },
-    plugins: [
-      {
-        name: PLUGIN_NAME,
-        source: { source: "local", path: `./plugins/${PLUGIN_NAME}` },
-        policy: { installation: "AVAILABLE", authentication: "ON_INSTALL" },
-        category: "Security",
-      },
-    ],
-  };
-  const manifestPath = join(
-    marketplace,
-    ".agents",
-    "plugins",
-    "marketplace.json",
-  );
-  await mkdir(dirname(manifestPath), { recursive: true, mode: 0o700 });
-  await writeFile(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, {
-    encoding: "utf8",
-    flag: "wx",
-    mode: 0o600,
-    signal,
-  });
-  throwIfSignalAborted(signal);
-  return marketplace;
-}
-
-export function resolveCodexCommand(): CodexCommand {
-  const { packageName, targetTriple } = codexPlatformPackage();
-  const require = createRequire(import.meta.url);
-  const codexPackageJson = require.resolve("@openai/codex/package.json");
-  const packageJson = createRequire(codexPackageJson).resolve(
-    `${packageName}/package.json`,
-  );
-  const command = join(
-    dirname(packageJson),
-    "vendor",
-    targetTriple,
-    "bin",
-    process.platform === "win32" ? "codex.exe" : "codex",
-  );
-  if (!existsSync(command)) {
-    throw new PluginBootstrapError(
-      `The ${packageName} package does not contain the Codex executable for ${targetTriple}.`,
-    );
-  }
-  return { command, prefixArgs: [] };
-}
-
-export function codexPlatformPackage(
-  platform: NodeJS.Platform = process.platform,
-  architecture: string = process.arch,
-): { packageName: string; targetTriple: string } {
-  const key = `${platform}:${architecture}`;
-  const target: readonly [string, string] | undefined = {
-    "android:arm64": [
-      "@openai/codex-linux-arm64",
-      "aarch64-unknown-linux-musl",
-    ],
-    "android:x64": ["@openai/codex-linux-x64", "x86_64-unknown-linux-musl"],
-    "darwin:arm64": ["@openai/codex-darwin-arm64", "aarch64-apple-darwin"],
-    "darwin:x64": ["@openai/codex-darwin-x64", "x86_64-apple-darwin"],
-    "linux:arm64": ["@openai/codex-linux-arm64", "aarch64-unknown-linux-musl"],
-    "linux:x64": ["@openai/codex-linux-x64", "x86_64-unknown-linux-musl"],
-    "win32:arm64": ["@openai/codex-win32-arm64", "aarch64-pc-windows-msvc"],
-    "win32:x64": ["@openai/codex-win32-x64", "x86_64-pc-windows-msvc"],
-  }[key] as readonly [string, string] | undefined;
-  if (target === undefined) {
-    throw new PluginBootstrapError(
-      `Codex does not support this platform: ${platform} (${architecture}).`,
-    );
-  }
-  return { packageName: target[0], targetTriple: target[1] };
-}
-
-export async function bootstrapPlugin(
-  codexHome: string,
-  pluginRoot: string,
-  options: {
-    codexCommand?: CodexCommand;
-    runCodex?: (
-      command: CodexCommand,
-      args: readonly string[],
-      environment: ProcessEnvironment,
-      signal?: AbortSignal,
-    ) => Promise<string>;
-    environment?: ProcessEnvironment;
-    signal?: AbortSignal;
-  } = {},
-): Promise<PluginInstall> {
-  const root = await realpath(pluginRoot);
-  const { name, version } = await pluginMetadata(root);
-  const marketplace = await createMarketplace(codexHome, root, options.signal);
-  const command = options.codexCommand ?? resolveCodexCommand();
-  const environment = {
-    ...(options.environment ?? process.env),
-    CODEX_HOME: codexHome,
-  };
-  const run = options.runCodex ?? runCodex;
-  await run(
-    command,
-    ["plugin", "marketplace", "add", marketplace],
-    environment,
-    options.signal,
-  );
-  await run(
-    command,
-    ["plugin", "add", `${PLUGIN_NAME}@${MARKETPLACE_NAME}`],
-    environment,
-    options.signal,
-  );
-  await verifyPluginRegistration(codexHome, marketplace);
-  const installedRoot = await findInstalledPlugin(codexHome);
-  const installed = await pluginMetadata(installedRoot);
-  if (installed.name !== name || installed.version !== version) {
-    throw new PluginBootstrapError(
-      "Installed Codex Security plugin metadata does not match the selected plugin.",
-    );
-  }
-  return {
-    pluginRoot: root,
-    marketplaceRoot: marketplace,
-    installedRoot,
-    marketplaceName: MARKETPLACE_NAME,
-    name,
-    version,
-  };
-}
-
 export async function pluginMetadata(
   root: string,
 ): Promise<{ name: typeof PLUGIN_NAME; version: string }> {
-  const manifestPath = join(root, ".codex-plugin", "plugin.json");
+  const manifestPath = join(root, "plugin.json");
   let manifest: unknown;
   try {
     const expected = await lstat(manifestPath);
@@ -858,9 +628,12 @@ export async function pluginMetadata(
       await input.close();
     }
   } catch (error) {
-    throw new PluginBootstrapError(`Invalid Codex plugin directory: ${root}`, {
-      cause: error,
-    });
+    throw new PluginBootstrapError(
+      `Invalid Copilot plugin directory: ${root}`,
+      {
+        cause: error,
+      },
+    );
   }
   if (!isRecord(manifest) || manifest["name"] !== PLUGIN_NAME) {
     throw new PluginBootstrapError(
@@ -901,10 +674,7 @@ export async function resolvePluginPython(
     );
   }
 
-  const home = options.homeDirectory ?? homedir();
-  const managedRoots = options.managedRuntimeRoots ?? [
-    join(home, ".cache", "codex-runtimes", "codex-primary-runtime"),
-  ];
+  const managedRoots = options.managedRuntimeRoots ?? [];
   const relativeCandidates =
     process.platform === "win32"
       ? [
@@ -942,7 +712,7 @@ export async function resolvePluginPython(
   }
   throw new PluginPythonUnavailableError(
     "The bundled Codex Security plugin requires Python 3.10 or later (Python 3.10 also requires tomli), but no usable interpreter was found. " +
-      "Set pythonPath, --python, or PYTHON, install the Codex managed runtime, or add python3/python to PATH.",
+      "Set pythonPath, --python, or PYTHON, or add python3/python to PATH.",
   );
 }
 
@@ -957,56 +727,6 @@ export async function cleanupSdkDirectory(path: string): Promise<void> {
   await rm(path, { recursive: true, force: true });
 }
 
-async function runCodex(
-  command: CodexCommand,
-  args: readonly string[],
-  environment: ProcessEnvironment,
-  signal?: AbortSignal,
-): Promise<string> {
-  try {
-    const { stdout } = await execFile(
-      command.command,
-      [...command.prefixArgs, ...args],
-      {
-        env: environment,
-        encoding: "utf8",
-        signal,
-      },
-    );
-    return stdout;
-  } catch (error) {
-    const detail = processErrorDetail(error);
-    throw new PluginBootstrapError(`Codex plugin bootstrap failed: ${detail}`, {
-      cause: error,
-    });
-  }
-}
-
-async function findInstalledPlugin(codexHome: string): Promise<string> {
-  const root = join(
-    codexHome,
-    "plugins",
-    "cache",
-    MARKETPLACE_NAME,
-    PLUGIN_NAME,
-  );
-  const candidates: string[] = [];
-  for (const entry of await readdir(root, { withFileTypes: true }).catch(
-    () => [],
-  )) {
-    if (entry.isDirectory()) {
-      const candidate = join(root, entry.name);
-      if (await hasPluginManifest(candidate)) candidates.push(candidate);
-    }
-  }
-  if (candidates.length !== 1) {
-    throw new PluginBootstrapError(
-      "Codex plugin install did not produce one installed Codex Security plugin.",
-    );
-  }
-  return await realpath(candidates[0]!);
-}
-
 async function discoverPluginRoot(root: string): Promise<string> {
   if (await hasPluginManifest(root)) return await validatePluginRoot(root);
   const children = (await readdir(root, { withFileTypes: true })).filter(
@@ -1018,208 +738,13 @@ async function discoverPluginRoot(root: string): Promise<string> {
       return await validatePluginRoot(candidate);
   }
   throw new PluginBootstrapError(
-    "Plugin ZIP must contain Codex Security at its root or in one top-level directory.",
+    "Plugin ZIP must contain the Copilot plugin at its root or in one top-level directory.",
   );
 }
 
 async function validatePluginRoot(root: string): Promise<string> {
   await pluginMetadata(root);
   return await realpath(root);
-}
-
-async function verifyPluginRegistration(
-  codexHome: string,
-  marketplace: string,
-): Promise<void> {
-  const configPath = join(codexHome, "config.toml");
-  let config: unknown;
-  try {
-    config = parse(await readFile(configPath, "utf8"));
-  } catch (error) {
-    throw new PluginBootstrapError(
-      "Codex plugin bootstrap produced an unreadable config.toml.",
-      {
-        cause: error,
-      },
-    );
-  }
-  const marketplaces = isRecord(config) ? config["marketplaces"] : undefined;
-  const plugins = isRecord(config) ? config["plugins"] : undefined;
-  const marketplaceConfig = isRecord(marketplaces)
-    ? marketplaces[MARKETPLACE_NAME]
-    : undefined;
-  const pluginConfig = isRecord(plugins)
-    ? plugins[`${PLUGIN_NAME}@${MARKETPLACE_NAME}`]
-    : undefined;
-  if (!isRecord(marketplaceConfig) || !isRecord(pluginConfig)) {
-    throw new PluginBootstrapError(
-      "Codex plugin bootstrap did not preserve plugin registration.",
-    );
-  }
-  const registeredSource = String(marketplaceConfig["source"] ?? "");
-  if (!(await sameFile(registeredSource, marketplace))) {
-    throw new PluginBootstrapError(
-      "Codex plugin marketplace registration has the wrong source.",
-    );
-  }
-  if (pluginConfig["enabled"] !== true) {
-    throw new PluginBootstrapError(
-      "Codex Security plugin is not enabled after bootstrap.",
-    );
-  }
-}
-
-async function copyPluginTree(
-  source: string,
-  destination: string,
-  signal?: AbortSignal,
-): Promise<void> {
-  const pending: Array<{ source: string; destination: string }> = [
-    { source, destination },
-  ];
-  const directories = new Map<string, Stats>();
-  let entries = 0;
-  let size = 0;
-  await mkdir(dirname(destination), { recursive: true, mode: 0o700 });
-  try {
-    while (pending.length > 0) {
-      throwIfSignalAborted(signal);
-      const current = pending.pop()!;
-      await requirePluginAncestors(source, current.source, directories, signal);
-      const metadata = await lstat(current.source);
-      if (++entries > MAX_PLUGIN_COPY_ENTRIES) {
-        throw new PluginBootstrapError(
-          `Plugin source exceeds the copy entry limit: ${current.source}`,
-        );
-      }
-      if (metadata.isSymbolicLink()) {
-        throw new PluginBootstrapError(
-          `Plugin contains an unsafe source path: ${current.source}`,
-        );
-      }
-      if (metadata.isDirectory()) {
-        const children = await readdir(current.source);
-        const afterRead = await lstat(current.source);
-        if (!samePluginFile(metadata, afterRead)) {
-          throw new PluginBootstrapError(
-            `Plugin directory changed while it was being copied: ${current.source}`,
-          );
-        }
-        directories.set(current.source, afterRead);
-        await mkdir(current.destination, { mode: 0o700 });
-        for (const child of children) {
-          pending.push({
-            source: join(current.source, child),
-            destination: join(current.destination, child),
-          });
-        }
-        continue;
-      }
-      if (!metadata.isFile()) {
-        throw new PluginBootstrapError(
-          `Plugin contains a non-regular file: ${current.source}`,
-        );
-      }
-      if (metadata.size > MAX_PLUGIN_COPY_FILE_SIZE) {
-        throw new PluginBootstrapError(
-          `Plugin source exceeds the per-file safety limit: ${current.source}`,
-        );
-      }
-      size += metadata.size;
-      if (size > MAX_PLUGIN_COPY_SIZE) {
-        throw new PluginBootstrapError(
-          "Plugin source exceeds the copy safety limit.",
-        );
-      }
-      const input = await open(
-        current.source,
-        constants.O_RDONLY |
-          (process.platform === "win32"
-            ? 0
-            : constants.O_NOFOLLOW | constants.O_NONBLOCK),
-      );
-      let output: Awaited<ReturnType<typeof open>> | undefined;
-      try {
-        if (!samePluginFile(metadata, await input.stat())) {
-          throw new PluginBootstrapError(
-            `Plugin source changed before it could be copied: ${current.source}`,
-          );
-        }
-        await requirePluginAncestors(
-          source,
-          current.source,
-          directories,
-          signal,
-        );
-        const bytes = await readExactly(input, metadata.size, 0, signal);
-        if (!samePluginFile(metadata, await input.stat())) {
-          throw new PluginBootstrapError(
-            `Plugin source changed while it was being copied: ${current.source}`,
-          );
-        }
-        await requirePluginAncestors(
-          source,
-          current.source,
-          directories,
-          signal,
-        );
-        output = await open(
-          current.destination,
-          constants.O_WRONLY |
-            constants.O_CREAT |
-            constants.O_EXCL |
-            (process.platform === "win32" ? 0 : constants.O_NOFOLLOW),
-          0o600,
-        );
-        await output.writeFile(bytes);
-        await output.chmod(metadata.mode & 0o777);
-      } finally {
-        await output?.close();
-        await input.close();
-      }
-    }
-  } catch (error) {
-    await rm(destination, { recursive: true, force: true });
-    throw error;
-  }
-}
-
-async function requirePluginAncestors(
-  root: string,
-  path: string,
-  directories: ReadonlyMap<string, Stats>,
-  signal?: AbortSignal,
-): Promise<void> {
-  const relativePath = relative(root, path);
-  if (
-    relativePath === ".." ||
-    relativePath.startsWith(`..${sep}`) ||
-    isAbsolute(relativePath)
-  ) {
-    throw new PluginBootstrapError(
-      `Plugin source path escapes its root: ${path}`,
-    );
-  }
-  if (relativePath === "") return;
-
-  let ancestor = root;
-  const parents = ["", ...relativePath.split(sep).slice(0, -1)];
-  for (const component of parents) {
-    throwIfSignalAborted(signal);
-    if (component !== "") ancestor = join(ancestor, component);
-    const expected = directories.get(ancestor);
-    const actual = await lstat(ancestor);
-    if (
-      expected === undefined ||
-      actual.isSymbolicLink() ||
-      !actual.isDirectory() ||
-      !samePluginFile(expected, actual)
-    ) {
-      throw new PluginBootstrapError(
-        `Plugin source directory changed while it was being copied: ${ancestor}`,
-      );
-    }
-  }
 }
 
 function samePluginFile(first: Stats, second: Stats): boolean {
@@ -1254,56 +779,6 @@ async function readExactly(
     offset += bytesRead;
   }
   return buffer;
-}
-
-async function copyExternalPayload(
-  source: string,
-  destination: string,
-): Promise<void> {
-  const contractPath = join(
-    source,
-    ".internal",
-    "external-promotion",
-    "external-projection-contract.json",
-  );
-  let contract: unknown;
-  try {
-    contract = JSON.parse(await readFile(contractPath, "utf8"));
-  } catch (error) {
-    throw new PluginBootstrapError(
-      `Invalid plugin projection contract: ${contractPath}`,
-      {
-        cause: error,
-      },
-    );
-  }
-  const shippedExact = isRecord(contract)
-    ? contract["shippedExact"]
-    : undefined;
-  if (
-    !Array.isArray(shippedExact) ||
-    !shippedExact.every((value) => typeof value === "string")
-  ) {
-    throw new PluginBootstrapError(
-      "Plugin projection contract must contain shippedExact paths.",
-    );
-  }
-  const paths = [".codex-plugin/plugin.json", ...shippedExact].filter(
-    (value) => !value.startsWith("sdk/"),
-  );
-  for (const path of paths) {
-    const normalized = safeArchivePath(path);
-    const sourcePath = join(source, ...normalized.split("/"));
-    const destinationPath = join(destination, ...normalized.split("/"));
-    const metadata = await lstat(sourcePath).catch(() => null);
-    if (metadata === null || !metadata.isFile() || metadata.isSymbolicLink()) {
-      throw new PluginBootstrapError(
-        `Bundled plugin file is missing or unsafe: ${sourcePath}`,
-      );
-    }
-    await mkdir(dirname(destinationPath), { recursive: true, mode: 0o700 });
-    await copyFile(sourcePath, destinationPath, constants.COPYFILE_EXCL);
-  }
 }
 
 function safeArchivePath(value: string): string {
@@ -1395,28 +870,13 @@ export function isPythonPathCandidate(candidate: string): boolean {
 }
 
 async function hasPluginManifest(root: string): Promise<boolean> {
-  return await isRegularFile(join(root, ".codex-plugin", "plugin.json"));
+  return await isRegularFile(join(root, "plugin.json"));
 }
 
 async function isRegularFile(path: string): Promise<boolean> {
   try {
     const metadata = await lstat(path);
     return metadata.isFile() && !metadata.isSymbolicLink();
-  } catch {
-    return false;
-  }
-}
-
-async function sameFile(left: string, right: string): Promise<boolean> {
-  try {
-    const [leftMetadata, rightMetadata] = await Promise.all([
-      stat(left),
-      stat(right),
-    ]);
-    return (
-      leftMetadata.dev === rightMetadata.dev &&
-      leftMetadata.ino === rightMetadata.ino
-    );
   } catch {
     return false;
   }

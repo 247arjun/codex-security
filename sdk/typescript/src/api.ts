@@ -2,37 +2,29 @@
 
 import { chmod, lstat, mkdir, realpath, rm, writeFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
-import { Codex, type CodexOptions } from "@openai/codex-sdk";
 import {
-  accountStatus,
-  CodexLoginHandle,
-  loginApiKey as persistApiKey,
-  logout as codexLogout,
-  type AccountStatus,
-} from "./auth.js";
-import {
-  mergedCodexConfig,
+  mergedCopilotConfig,
   scanModelConfiguration,
   type CodexSecurityConfig,
   type JsonObject,
-  writeCodexConfig,
 } from "./config.js";
-import { estimateScanCost, ScanCostTracker, type ScanCost } from "./cost.js";
+import {
+  runCopilotTurn,
+  type CopilotTurnOptions,
+  type CopilotTurnResult,
+} from "./copilot.js";
 import {
   loadContract,
   requireScanFile,
   type ScanExpectation,
 } from "./contract.js";
 import {
-  AuthenticationRequiredError,
   CodexSecurityError,
   IncompleteScanError,
-  OutputDirectoryError,
   OutputInsideProtectedRootError,
   type ProtectedScanPathKind,
-  ScanCostLimitExceededError,
   ScanInterruptedError,
 } from "./errors.js";
 import {
@@ -42,26 +34,18 @@ import {
 import { ScanResult, type TurnResultMetadata } from "./result.js";
 import type { SeverityLevel } from "./models.js";
 import {
-  workerStatusFromEvent,
-  type ScanWorkerStatus,
-} from "./worker-progress.js";
-import { CODEX_EXECUTABLE_VERSION, CODEX_SDK_VERSION } from "./version.js";
-import {
-  bootstrapPlugin,
   cleanupSdkDirectory,
   codexSecurityStateDirectory,
   createIsolatedHome,
-  importAmbientAuth,
   pluginExecutionEnvironment,
+  pluginMetadata,
   planOutputArchive,
   prepareOutputDir,
   preparePersistentScanRoot,
   requireModelSafeOutputDir,
-  resolveCodexCommand,
   resolvePluginPath,
   resolvePluginPython,
   runWorkbench,
-  type CodexCommand,
   type PluginInstall,
   type ProcessEnvironment,
   type WorkbenchCommandOptions,
@@ -80,39 +64,14 @@ import {
   validateMode,
 } from "./targets.js";
 
-interface CodexThreadLike {
-  readonly id: string | null;
-  runStreamed(
-    input: string,
-    options: { signal: AbortSignal },
-  ): Promise<{ events: AsyncGenerator<ScanEvent> }>;
-}
-
-interface ScanEvent {
-  readonly type: string;
-  readonly [key: string]: unknown;
-}
-
-interface CodexClientLike {
-  startThread(options: {
-    workingDirectory: string;
-    skipGitRepoCheck: boolean;
-    approvalPolicy: "never";
-  }): CodexThreadLike;
-}
-
 interface PreparedRuntime {
-  codexHome: string;
   bootstrapWorkspace?: string;
-  configPath?: string;
   plugin: PluginInstall;
   environment: Record<string, string>;
-  credentialsAvailable: boolean;
   effectiveConfig?: JsonObject;
 }
 
 export interface ScanOptions {
-  auth?: ScanAuthMode;
   target?: ScanTarget;
   mode?: ScanMode;
   knowledgeBasePaths?: string[];
@@ -121,48 +80,17 @@ export interface ScanOptions {
   parentScanId?: string;
   expectedPluginVersion?: string;
   failureSeverity?: SeverityLevel;
-  maxCostUsd?: number;
-  onCost?: (cost: Readonly<ScanCost>) => void;
   onOutputArchived?: (archiveDir: string) => void;
   onOutputDirReady?: (scanDir: string) => void;
-  onAuthentication?: (authentication: ScanAuthentication) => void;
   onScanStarted?: () => void;
-  onReconnect?: (
-    attempt: number,
-    maxAttempts: number,
-    details?: ScanReconnectDetails,
-  ) => void;
-  onWorkerStatus?: (status: ScanWorkerStatus) => void;
   onObserverError?: (observer: ScanObserverName, error: unknown) => void;
   signal?: AbortSignal;
 }
 
-export type ScanAuthMode = "auto" | "chatgpt" | "api-key";
-
-export type ScanAuthentication =
-  | {
-      method: "api_key";
-      source: "OPENAI_API_KEY" | "CODEX_API_KEY";
-      verified: false;
-    }
-  | {
-      method: "stored_credentials";
-      verified: false;
-    };
-
-export interface ScanReconnectDetails {
-  reason: "rate_limit" | "network" | "authentication" | "authorization";
-  retryAfterSeconds?: number;
-}
-
 type ScanObserverName =
-  | "onAuthentication"
-  | "onCost"
   | "onOutputArchived"
   | "onOutputDirReady"
-  | "onScanStarted"
-  | "onReconnect"
-  | "onWorkerStatus";
+  | "onScanStarted";
 
 export interface ScanPreflight {
   repository: string;
@@ -171,26 +99,24 @@ export interface ScanPreflight {
   knowledgeBasePaths?: string[];
   outputDir: string | null;
   archiveDir?: string;
-  authentication: ScanAuthentication;
   model: string;
   reasoningEffort: string;
-  maxCostUsd?: number;
 }
 
 interface LocalScanInputs
-  extends Omit<ScanPreflight, "model" | "reasoningEffort" | "authentication"> {
+  extends Omit<ScanPreflight, "model" | "reasoningEffort"> {
   protectedRoot: string;
 }
 
 export interface CodexSecurityMetadata {
-  sdk: "@openai/codex-sdk";
+  sdk: "@agentclientprotocol/sdk";
   sdkVersion: string;
-  executable: "@openai/codex";
-  executableVersion: string;
+  executable: "copilot";
+  executableVersion: "local";
 }
 
 interface ClientDependencies {
-  createCodex(options: CodexOptions): CodexClientLike;
+  runCopilotTurn(options: CopilotTurnOptions): Promise<CopilotTurnResult>;
   environment: ProcessEnvironment;
   prepareRuntime?: (
     config: Readonly<CodexSecurityConfig>,
@@ -199,33 +125,28 @@ interface ClientDependencies {
   resolvePluginPython?: typeof resolvePluginPython;
   prepareOutputDir?: typeof prepareOutputDir;
   repositoryRevision?: typeof repositoryRevision;
-  resolveCodexCommand?: () => CodexCommand;
   runWorkbench?: typeof runWorkbench;
 }
 
 const DEFAULT_DEPENDENCIES: ClientDependencies = {
-  createCodex: (options) => new Codex(options),
+  runCopilotTurn,
   environment: process.env,
 };
-
-const SCAN_PERMISSION_PROFILE = "codex_security_scan";
 
 export class CodexSecurity {
   public readonly config: Readonly<CodexSecurityConfig>;
   public readonly metadata: CodexSecurityMetadata = {
-    sdk: "@openai/codex-sdk",
-    sdkVersion: CODEX_SDK_VERSION,
-    executable: "@openai/codex",
-    executableVersion: CODEX_EXECUTABLE_VERSION,
+    sdk: "@agentclientprotocol/sdk",
+    sdkVersion: "1.3.0",
+    executable: "copilot",
+    executableVersion: "local",
   };
 
   readonly #dependencies: ClientDependencies;
-  readonly #loginHandles = new Set<CodexLoginHandle>();
   readonly #abortController = new AbortController();
   #activeOperation: Promise<unknown> | null = null;
   #runtimePromise: Promise<PreparedRuntime> | null = null;
   #runtime: PreparedRuntime | null = null;
-  #runtimeCredentialSource: "api_key" | "stored_credentials" | null = null;
   #closed = false;
   #closePromise: Promise<void> | null = null;
 
@@ -260,9 +181,8 @@ export class CodexSecurity {
       await realpath(tmpdir()),
       "temporary",
     );
-    const configuration = await mergedCodexConfig(this.config);
+    const configuration = await mergedCopilotConfig(this.config);
     const model = scanModelConfiguration(configuration);
-    validateScanCostLimit(options.maxCostUsd, model.model);
     const archiveDir =
       options.archiveExisting === true
         ? await planOutputArchive(inputs.outputDir)
@@ -277,29 +197,19 @@ export class CodexSecurity {
         : {}),
       outputDir: inputs.outputDir,
       ...(archiveDir === null ? {} : { archiveDir }),
-      authentication: scanAuthentication(
-        this.#dependencies.environment,
-        options.auth,
-      ),
       ...model,
-      ...(options.maxCostUsd === undefined
-        ? {}
-        : { maxCostUsd: options.maxCostUsd }),
     };
   }
 
   async #run(repository: string, options: ScanOptions): Promise<ScanResult> {
     this.#requireOpen();
-    const costAbortController = new AbortController();
     const signal = AbortSignal.any([
       this.#abortController.signal,
-      costAbortController.signal,
       ...(options.signal === undefined ? [] : [options.signal]),
     ]);
     let scanDir = "";
     let targetPathsFile: string | null = null;
     let knowledgeBase: PreparedKnowledgeBase | null = null;
-    let costTracker: ScanCostTracker | null = null;
     let activeScan: {
       id: string;
       options: WorkbenchCommandOptions;
@@ -348,23 +258,10 @@ export class CodexSecurity {
       }
       checkOpen();
 
-      const authentication = scanAuthentication(
-        this.#dependencies.environment,
-        options.auth,
+      const scanEnvironment = this.#dependencies.environment;
+      const runtime = await this.#ensureRuntime(signal, temporaryRoot, (path) =>
+        requireOutputOutsideRepository(protectedRoot, path, "runtime"),
       );
-      const scanEnvironment = selectedScanEnvironment(
-        this.#dependencies.environment,
-        options.auth,
-      );
-      const runtime = await this.#ensureRuntime(
-        signal,
-        temporaryRoot,
-        (path) =>
-          requireOutputOutsideRepository(protectedRoot, path, "runtime"),
-        options.auth,
-      );
-      const runtimeHome = await realpath(runtime.codexHome);
-      requireOutputOutsideRepository(protectedRoot, runtimeHome, "runtime");
       if (
         options.expectedPluginVersion !== undefined &&
         runtime.plugin.version !== options.expectedPluginVersion
@@ -374,54 +271,6 @@ export class CodexSecurity {
         );
       }
       checkOpen();
-      if (
-        authentication.method === "stored_credentials" &&
-        this.#runtimeCredentialSource === "api_key"
-      ) {
-        const ambientHome =
-          environmentValue(this.#dependencies.environment, "CODEX_HOME") ??
-          join(homedir(), ".codex");
-        runtime.credentialsAvailable = await importAmbientAuth(
-          ambientHome,
-          runtime.codexHome,
-        );
-        this.#runtimeCredentialSource = runtime.credentialsAvailable
-          ? "stored_credentials"
-          : null;
-      }
-      const apiKey =
-        authentication.method === "api_key"
-          ? environmentApiKey(this.#dependencies.environment)
-          : null;
-      if (apiKey !== null) {
-        const codexCommand = this.#codexCommand();
-        const login = await persistApiKey(
-          codexCommand,
-          runtime.environment,
-          apiKey,
-          signal,
-        );
-        if (!login.success) {
-          throw new CodexSecurityError(
-            `Codex API-key login failed: ${login.stderr.trim() || login.stdout.trim() || "unknown error"}`,
-          );
-        }
-        runtime.credentialsAvailable = true;
-        this.#runtimeCredentialSource = "api_key";
-      }
-      if (!runtime.credentialsAvailable) {
-        throw new AuthenticationRequiredError(
-          "No credentials were found. Run 'codex-security login', use " +
-            "'codex-security login --device-auth' on a remote or headless machine, or set " +
-            "OPENAI_API_KEY or CODEX_API_KEY for CI.",
-        );
-      }
-      notifyObserver(
-        "onAuthentication",
-        options.onAuthentication,
-        options.onObserverError,
-        authentication,
-      );
       const python = await (
         this.#dependencies.resolvePluginPython ?? resolvePluginPython
       )({
@@ -464,26 +313,11 @@ export class CodexSecurity {
       checkOpen();
 
       const shellPluginRoot = runtime.plugin.pluginRoot;
-      const canonicalShellPluginRoot = await realpath(shellPluginRoot);
-      const pluginRelativeToHome = relative(
-        runtimeHome,
-        canonicalShellPluginRoot,
-      );
-      if (
-        pluginRelativeToHome === "" ||
-        (!pluginRelativeToHome.startsWith(`..${sep}`) &&
-          pluginRelativeToHome !== ".." &&
-          !isAbsolute(pluginRelativeToHome))
-      ) {
-        throw new OutputDirectoryError(
-          `Shell-visible plugin root must be outside CODEX_HOME: ${canonicalShellPluginRoot}`,
-        );
-      }
       const basePrompt = await scanPrompt(
         shellPluginRoot,
         normalized,
         mode,
-        runtime.configPath !== undefined,
+        false,
         knowledgeBase !== null,
       );
       checkOpen();
@@ -497,32 +331,8 @@ export class CodexSecurity {
         pluginVersion: runtime.plugin.version,
       };
       const effectiveConfig =
-        runtime.effectiveConfig ?? (await mergedCodexConfig(this.config));
+        runtime.effectiveConfig ?? (await mergedCopilotConfig(this.config));
       const { model } = scanModelConfiguration(effectiveConfig);
-      validateScanCostLimit(options.maxCostUsd, model);
-      const tracker = new ScanCostTracker({
-        codexHome: runtime.codexHome,
-        model,
-        maxCostUsd: options.maxCostUsd,
-        onCost: (cost) => {
-          notifyObserver(
-            "onCost",
-            options.onCost,
-            options.onObserverError,
-            cost,
-          );
-          if (
-            options.maxCostUsd !== undefined &&
-            cost.estimatedUsd > options.maxCostUsd
-          ) {
-            costAbortController.abort(
-              new ScanCostLimitExceededError(options.maxCostUsd, cost, scanDir),
-            );
-          }
-        },
-        onError: (error) => costAbortController.abort(error),
-      });
-      costTracker = tracker;
       const recipe = scanRecipe(
         repo,
         normalized,
@@ -532,13 +342,12 @@ export class CodexSecurity {
         effectiveConfig,
         options.failureSeverity,
         knowledgeBase?.sources,
-        options.maxCostUsd,
       );
       const workbenchOptions: WorkbenchCommandOptions = {
         python,
         pluginRoot: runtime.plugin.pluginRoot,
         environment: {
-          ...selectedScanEnvironment(runtime.environment, options.auth),
+          ...runtime.environment,
           CODEX_SECURITY_STATE_DIR: stateDirectory,
         },
         signal,
@@ -619,7 +428,7 @@ export class CodexSecurity {
       targetPathsFile =
         normalized.kind === "paths"
           ? join(
-              dirname(runtime.codexHome),
+              runtime.bootstrapWorkspace ?? tmpdir(),
               `codex-security-target-paths-${randomUUID()}.json`,
             )
           : null;
@@ -636,35 +445,14 @@ export class CodexSecurity {
         ...(knowledgeBase === null
           ? {}
           : { CODEX_SECURITY_KNOWLEDGE_BASE: knowledgeBase.path }),
-        ...(runtime.configPath === undefined
-          ? {}
-          : { CODEX_SECURITY_CONFIG_PATH: runtime.configPath }),
         ...(targetPathsFile === null
           ? {}
           : { CODEX_SECURITY_TARGET_PATHS_FILE: targetPathsFile }),
       };
       const environment = {
-        ...pluginExecutionEnvironment(
-          python,
-          withoutCodexHome(
-            selectedScanEnvironment(runtime.environment, options.auth),
-          ),
-        ),
-        CODEX_HOME: runtime.codexHome,
+        ...pluginExecutionEnvironment(python, runtime.environment),
         ...runtimePaths,
       };
-      const codex = this.#dependencies.createCodex({
-        env: definedEnvironment(environment),
-        config: {
-          default_permissions: SCAN_PERMISSION_PROFILE,
-          allow_login_shell: false,
-        },
-      });
-      const thread = codex.startThread({
-        workingDirectory: scanDir,
-        skipGitRepoCheck: true,
-        approvalPolicy: "never",
-      });
       const serializedPaths =
         normalized.kind === "paths"
           ? JSON.stringify(normalized.paths)
@@ -682,51 +470,51 @@ export class CodexSecurity {
         await chmod(targetPathsFile, 0o400);
       }
       checkOpen();
-      const { events } = await thread.runStreamed(prompt, {
+      const turn = await this.#dependencies.runCopilotTurn({
+        executable: this.config.copilotPath,
+        workingDirectory: scanDir,
+        additionalDirectories: [
+          repo,
+          shellPluginRoot,
+          stateDirectory,
+          ...(knowledgeBase === null ? [] : [knowledgeBase.path]),
+        ],
+        pluginRoot: shellPluginRoot,
+        environment: definedEnvironment(environment),
+        model: model === "auto" ? undefined : model,
+        reasoningEffort:
+          scanModelConfiguration(effectiveConfig).reasoningEffort,
+        prompt,
         signal,
+        permissionPolicy: "scan",
+        onSessionStarted: () =>
+          notifyObserver(
+            "onScanStarted",
+            options.onScanStarted,
+            options.onObserverError,
+          ),
       });
-      checkOpen();
-
-      const result = await runScanEvents({
-        thread,
-        events,
-        signal,
-        scanDir,
-        pluginRoot: runtime.plugin.installedRoot,
-        expectation,
-        model,
-        onThreadStarted: (threadId) => tracker.start(threadId),
-        onFinalize: async (usage) => {
-          const snapshot = await tracker.stop(usage);
-          throwIfAborted(signal, scanDir);
-          if (options.maxCostUsd !== undefined && snapshot.cost === null) {
-            throw new CodexSecurityError(
-              "Cannot evaluate the cost limit: model pricing or token usage is unavailable.",
-            );
-          }
-          const cost = snapshot.cost;
-          await workbench(workbenchOptions, [
-            "complete-scan",
-            "--scan-id",
-            scanId,
-            ...(cost === null ? [] : ["--cost-json", JSON.stringify(cost)]),
-          ]);
-          activeScan = null;
-          return snapshot.usage;
+      throwIfAborted(signal, scanDir);
+      await workbench(workbenchOptions, ["complete-scan", "--scan-id", scanId]);
+      activeScan = null;
+      const result = await collectResult(
+        {
+          status: "completed",
+          model,
+          finalResponse: turn.finalResponse,
+          ...(turn.usage === undefined ? {} : { usage: turn.usage }),
+          stopReason: turn.stopReason,
         },
-        onScanStarted: options.onScanStarted,
-        onReconnect: options.onReconnect,
-        onWorkerStatus: options.onWorkerStatus,
-        onObserverError: options.onObserverError,
-      });
+        turn.sessionId,
+        scanDir,
+        runtime.plugin.installedRoot,
+        expectation,
+        signal,
+      );
       checkOpen();
       return result;
     } catch (error) {
-      const snapshot = await costTracker?.stop().catch(() => null);
-      const failure =
-        signal.reason instanceof ScanCostLimitExceededError
-          ? signal.reason
-          : error;
+      const failure = error;
       if (activeScan !== null) {
         try {
           await workbench({ ...activeScan.options, signal: undefined }, [
@@ -738,9 +526,6 @@ export class CodexSecurity {
               ? failure.message
               : String(failure)
             ).slice(0, 2400),
-            ...(snapshot?.cost
-              ? ["--cost-json", JSON.stringify(snapshot.cost)]
-              : []),
           ]);
         } catch {}
       }
@@ -757,97 +542,6 @@ export class CodexSecurity {
     }
   }
 
-  public async loginApiKey(apiKey: string): Promise<void> {
-    const { result, runtime } = await this.#runOperation(
-      async (preparedRuntime, signal) => ({
-        runtime: preparedRuntime,
-        result: await persistApiKey(
-          this.#codexCommand(),
-          preparedRuntime.environment,
-          apiKey,
-          signal,
-        ),
-      }),
-    );
-    if (!result.success) {
-      throw new CodexSecurityError(
-        `Codex API-key login failed: ${result.stderr.trim() || result.stdout.trim() || "unknown error"}`,
-      );
-    }
-    runtime.credentialsAvailable = true;
-    this.#runtimeCredentialSource = "api_key";
-  }
-
-  public async loginChatGPT(): Promise<CodexLoginHandle> {
-    const runtime = await this.#ensureRuntime();
-    this.#requireOpen();
-    const handle = this.#trackLoginHandle(
-      new CodexLoginHandle(
-        this.#codexCommand(),
-        ["login"],
-        runtime.environment,
-        () => {
-          runtime.credentialsAvailable = true;
-          this.#runtimeCredentialSource = "stored_credentials";
-        },
-      ),
-    );
-    await handle.waitForInstructions();
-    this.#requireOpen();
-    return handle;
-  }
-
-  public async loginChatGPTDeviceCode(): Promise<CodexLoginHandle> {
-    const runtime = await this.#ensureRuntime();
-    this.#requireOpen();
-    const handle = this.#trackLoginHandle(
-      new CodexLoginHandle(
-        this.#codexCommand(),
-        ["login", "--device-auth"],
-        runtime.environment,
-        () => {
-          runtime.credentialsAvailable = true;
-          this.#runtimeCredentialSource = "stored_credentials";
-        },
-      ),
-    );
-    await handle.waitForInstructions({ deviceCode: true });
-    this.#requireOpen();
-    return handle;
-  }
-
-  public async account(): Promise<AccountStatus> {
-    return await this.#runOperation(async (runtime, signal) => {
-      const apiKey = environmentApiKey(this.#dependencies.environment);
-      if (apiKey !== null) {
-        return {
-          authenticated: true,
-          details: "Authenticated with an API key.",
-        };
-      }
-      return await accountStatus(
-        this.#codexCommand(),
-        runtime.environment,
-        signal,
-      );
-    });
-  }
-
-  public async logout(): Promise<void> {
-    const runtime = await this.#runOperation(
-      async (preparedRuntime, signal) => {
-        await codexLogout(
-          this.#codexCommand(),
-          preparedRuntime.environment,
-          signal,
-        );
-        return preparedRuntime;
-      },
-    );
-    runtime.credentialsAvailable = false;
-    this.#runtimeCredentialSource = null;
-  }
-
   public async close(): Promise<void> {
     if (this.#closePromise !== null) return await this.#closePromise;
     this.#closed = true;
@@ -857,17 +551,14 @@ export class CodexSecurity {
 
   async #finishClose(): Promise<void> {
     const activeOperation = this.#activeOperation;
-    const loginHandles = [...this.#loginHandles];
     if (
       activeOperation !== null ||
-      loginHandles.length > 0 ||
       (this.#runtime === null && this.#runtimePromise !== null)
     ) {
       this.#abortController.abort();
     }
-    for (const handle of loginHandles) handle.cancel();
     await Promise.allSettled(
-      [activeOperation, ...loginHandles.map((handle) => handle.wait())].filter(
+      [activeOperation].filter(
         (operation): operation is Promise<unknown> => operation !== null,
       ),
     );
@@ -877,7 +568,7 @@ export class CodexSecurity {
     this.#runtimePromise = null;
     if (runtime !== null && runtime !== undefined) {
       const cleanupResults = await Promise.allSettled(
-        [runtime.codexHome, runtime.bootstrapWorkspace]
+        [runtime.bootstrapWorkspace]
           .filter((path): path is string => path !== undefined)
           .map((path) => cleanupSdkDirectory(path)),
       );
@@ -889,19 +580,6 @@ export class CodexSecurity {
 
   public async [Symbol.asyncDispose](): Promise<void> {
     await this.close();
-  }
-
-  async #runOperation<T>(
-    operation: (runtime: PreparedRuntime, signal: AbortSignal) => Promise<T>,
-  ): Promise<T> {
-    return await this.#trackOperation(async () => {
-      const signal = this.#abortController.signal;
-      const runtime = await this.#ensureRuntime(signal);
-      this.#requireOpen();
-      const result = await operation(runtime, signal);
-      this.#requireOpen();
-      return result;
-    });
   }
 
   async #trackOperation<T>(operation: () => Promise<T>): Promise<T> {
@@ -926,7 +604,6 @@ export class CodexSecurity {
     signal?: AbortSignal,
     temporaryRoot?: string,
     validateLocation?: (path: string) => void,
-    auth: ScanAuthMode = "auto",
   ): Promise<PreparedRuntime> {
     this.#requireOpen();
     if (this.#runtime !== null) return this.#runtime;
@@ -935,7 +612,6 @@ export class CodexSecurity {
         signal ?? this.#abortController.signal,
         temporaryRoot,
         validateLocation,
-        auth,
       );
       this.#runtimePromise = runtimePromise;
       void runtimePromise.catch(() => {
@@ -947,23 +623,7 @@ export class CodexSecurity {
     const runtime = await this.#runtimePromise;
     this.#requireOpen();
     this.#runtime = runtime;
-    this.#runtimeCredentialSource = runtime.credentialsAvailable
-      ? "stored_credentials"
-      : null;
     return this.#runtime;
-  }
-
-  #trackLoginHandle(handle: CodexLoginHandle): CodexLoginHandle {
-    this.#loginHandles.add(handle);
-    void handle.wait().then(
-      () => this.#loginHandles.delete(handle),
-      () => this.#loginHandles.delete(handle),
-    );
-    return handle;
-  }
-
-  #codexCommand(): CodexCommand {
-    return (this.#dependencies.resolveCodexCommand ?? resolveCodexCommand)();
   }
 
   async #validateLocalInputs(
@@ -971,14 +631,6 @@ export class CodexSecurity {
     options: ScanOptions,
     signal?: AbortSignal,
   ): Promise<LocalScanInputs> {
-    if (
-      options.maxCostUsd !== undefined &&
-      (!Number.isFinite(options.maxCostUsd) || options.maxCostUsd <= 0)
-    ) {
-      throw new CodexSecurityError(
-        "The scan cost limit must be a positive USD amount.",
-      );
-    }
     const repositoryPath = resolveRepositoryPath(repository);
     const repo = await normalizeRepository(repositoryPath, signal);
     throwIfAborted(signal);
@@ -1010,17 +662,15 @@ export class CodexSecurity {
     signal: AbortSignal,
     temporaryRoot?: string,
     validateLocation?: (path: string) => void,
-    auth: ScanAuthMode = "auto",
   ): Promise<PreparedRuntime> {
     if (this.#dependencies.prepareRuntime !== undefined) {
       return await this.#dependencies.prepareRuntime(this.config, signal);
     }
-    const codexHome = await createIsolatedHome(temporaryRoot, validateLocation);
     let bootstrapWorkspace: string | undefined;
     try {
       throwIfAborted(signal);
       bootstrapWorkspace = await createIsolatedHome(
-        dirname(codexHome),
+        temporaryRoot,
         validateLocation,
       );
       const pluginRoot = await resolvePluginPath(
@@ -1028,54 +678,29 @@ export class CodexSecurity {
         bootstrapWorkspace,
         signal,
       );
-      const processEnvironment = selectedScanEnvironment(
-        this.#dependencies.environment,
-        auth,
-      );
-      const nodeAmbientHome = join(homedir(), ".codex");
-      const configuredAmbientHome = environmentValue(
-        processEnvironment,
-        "CODEX_HOME",
-      );
-      const ambientHome = configuredAmbientHome ?? nodeAmbientHome;
-      const mergedConfig = await mergedCodexConfig(this.config);
-      const codexConfig = scanRuntimeCodexConfig(
-        mergedConfig,
-        codexSecurityStateDirectory(processEnvironment),
-      );
-      await writeCodexConfig(join(codexHome, "config.toml"), codexConfig);
-      const configPath = join(bootstrapWorkspace, "config-preflight.toml");
-      await writeCodexConfig(
-        configPath,
-        scanPreflightCodexConfig(mergedConfig),
-      );
+      const mergedConfig = await mergedCopilotConfig(this.config);
       throwIfAborted(signal);
-      const plugin = await bootstrapPlugin(codexHome, pluginRoot, {
-        environment: withoutCodexHome(processEnvironment),
-        signal,
-      });
-      const credentialsAvailable = await initialCredentialsAvailable(
-        processEnvironment,
-        ambientHome,
-        codexHome,
-      );
+      const metadata = await pluginMetadata(pluginRoot);
+      const plugin: PluginInstall = {
+        pluginRoot,
+        installedRoot: pluginRoot,
+        name: metadata.name,
+        version: metadata.version,
+      };
       return {
-        codexHome,
         bootstrapWorkspace,
-        configPath,
         plugin,
         environment: {
-          ...withoutCodexHome(processEnvironment),
-          CODEX_HOME: codexHome,
-          CODEX_SECURITY_STATE_DIR:
-            codexSecurityStateDirectory(processEnvironment),
+          ...this.#dependencies.environment,
+          CODEX_SECURITY_STATE_DIR: codexSecurityStateDirectory(
+            this.#dependencies.environment,
+          ),
         },
-        credentialsAvailable,
         effectiveConfig: mergedConfig,
       };
     } catch (error) {
       const cleanupResults = await Promise.allSettled(
-        [bootstrapWorkspace, codexHome]
+        [bootstrapWorkspace]
           .filter((path): path is string => path !== undefined)
           .map((path) => cleanupSdkDirectory(path)),
       );
@@ -1098,16 +723,6 @@ export class CodexSecurity {
   }
 }
 
-export async function initialCredentialsAvailable(
-  environment: ProcessEnvironment,
-  ambientHome: string,
-  isolatedHome: string,
-  importer: typeof importAmbientAuth = importAmbientAuth,
-): Promise<boolean> {
-  if (environmentApiKey(environment) !== null) return false;
-  return await importer(ambientHome, isolatedHome);
-}
-
 async function removeTargetPathsFile(path: string | null): Promise<void> {
   if (path === null) return;
   try {
@@ -1116,155 +731,6 @@ async function removeTargetPathsFile(path: string | null): Promise<void> {
     if (process.platform !== "win32") throw error;
     await chmod(path, 0o600);
     await rm(path, { force: true });
-  }
-}
-
-interface ScanEventRunOptions {
-  thread: CodexThreadLike;
-  events: AsyncGenerator<ScanEvent>;
-  signal: AbortSignal;
-  scanDir: string;
-  pluginRoot: string;
-  expectation: ScanExpectation;
-  model?: string;
-  onFinalize?: (usage: unknown) => Promise<unknown>;
-  onThreadStarted?: (threadId: string) => void;
-  onScanStarted?: () => void;
-  onReconnect?: (
-    attempt: number,
-    maxAttempts: number,
-    details?: ScanReconnectDetails,
-  ) => void;
-  onWorkerStatus?: (status: ScanWorkerStatus) => void;
-  onObserverError?: (observer: ScanObserverName, error: unknown) => void;
-}
-
-export async function runScanEvents(
-  options: ScanEventRunOptions,
-): Promise<ScanResult> {
-  let threadId = options.thread.id;
-  let scanStarted = false;
-  let status = "in_progress";
-  let finalResponse = "";
-  let usage: unknown = null;
-  let lastStreamError: string | null = null;
-  try {
-    for await (const event of options.events) {
-      const workerStatus = workerStatusFromEvent(event);
-      if (workerStatus !== null) {
-        notifyObserver(
-          "onWorkerStatus",
-          options.onWorkerStatus,
-          options.onObserverError,
-          workerStatus,
-        );
-      }
-      if (event.type === "thread.started") {
-        const startedThreadId = event["thread_id"];
-        if (typeof startedThreadId === "string") {
-          threadId = startedThreadId;
-          options.onThreadStarted?.(startedThreadId);
-        }
-        if (!scanStarted) {
-          scanStarted = true;
-          notifyObserver(
-            "onScanStarted",
-            options.onScanStarted,
-            options.onObserverError,
-          );
-        }
-      } else if (
-        event.type === "item.completed" &&
-        isRecord(event["item"]) &&
-        event["item"]["type"] === "agent_message" &&
-        typeof event["item"]["text"] === "string"
-      ) {
-        finalResponse = event["item"]["text"];
-      } else if (event.type === "turn.completed") {
-        status = "completed";
-        usage = event["usage"];
-      } else if (
-        event.type === "turn.failed" &&
-        isRecord(event["error"]) &&
-        typeof event["error"]["message"] === "string"
-      ) {
-        throw new CodexSecurityError(event["error"]["message"]);
-      } else if (
-        event.type === "error" &&
-        typeof event["message"] === "string"
-      ) {
-        const message = event["message"];
-        const classification = classifyConnectionFailure(message);
-        if (
-          classification === "unauthorized" ||
-          classification === "forbidden"
-        ) {
-          throw new CodexSecurityError(message);
-        }
-        const reconnect = reconnectAttempt(message);
-        if (reconnect === null) throw new CodexSecurityError(message);
-        lastStreamError = message;
-        notifyObserver(
-          "onReconnect",
-          options.onReconnect,
-          options.onObserverError,
-          ...reconnect,
-          reconnectDetails(message),
-        );
-      }
-    }
-    if (options.signal.aborted) {
-      throw new ScanInterruptedError(
-        `Codex Security scan was interrupted; partial output remains at ${options.scanDir}.`,
-        options.scanDir,
-      );
-    }
-    if (status !== "completed") {
-      throw new IncompleteScanError(
-        lastStreamError ??
-          "Codex Security event stream ended before the turn completed.",
-      );
-    }
-    if (threadId === null) {
-      throw new IncompleteScanError(
-        "Codex Security did not report a thread ID.",
-      );
-    }
-    if (options.onFinalize !== undefined) {
-      usage = (await options.onFinalize(usage)) ?? usage;
-    }
-    const result = await collectResult(
-      {
-        status,
-        finalResponse,
-        usage,
-        ...(options.model === undefined ? {} : { model: options.model }),
-      },
-      threadId,
-      options.scanDir,
-      options.pluginRoot,
-      options.expectation,
-      options.signal,
-    );
-    if (options.signal.aborted) {
-      throw new ScanInterruptedError(
-        `Codex Security scan was interrupted; partial output remains at ${options.scanDir}.`,
-        options.scanDir,
-      );
-    }
-    return result;
-  } catch (error) {
-    if (options.signal.reason instanceof ScanCostLimitExceededError) {
-      throw options.signal.reason;
-    }
-    if (options.signal.aborted && !(error instanceof ScanInterruptedError)) {
-      throw new ScanInterruptedError(
-        `Codex Security scan was interrupted; partial output remains at ${options.scanDir}.`,
-        options.scanDir,
-        { cause: error },
-      );
-    }
-    throw error;
   }
 }
 
@@ -1284,7 +750,7 @@ async function scanPrompt(
     );
   }
   return [
-    `Use the installed $codex-security:${skillName} skill at "$CODEX_SECURITY_PLUGIN_ROOT/skills/${skillName}/SKILL.md".`,
+    `Follow the ${skillName} skill at "$CODEX_SECURITY_PLUGIN_ROOT/skills/${skillName}/SKILL.md" and all references it requires.`,
     "Run this Codex Security scan non-interactively.",
     ...(skillName === "deep-security-scan"
       ? []
@@ -1347,7 +813,6 @@ function scanRecipe(
   effectiveConfig: JsonObject,
   failOnSeverity?: SeverityLevel,
   knowledgeBasePaths?: string[],
-  maxCostUsd?: number,
 ): JsonObject {
   return {
     repository,
@@ -1362,23 +827,10 @@ function scanRecipe(
     mode,
     ...(repositoryRevision === null ? {} : { repositoryRevision }),
     pluginVersion,
-    config: scanPreflightCodexConfig(effectiveConfig),
+    config: structuredClone(effectiveConfig),
     ...(failOnSeverity === undefined ? {} : { failOnSeverity }),
     ...(knowledgeBasePaths === undefined ? {} : { knowledgeBasePaths }),
-    ...(maxCostUsd === undefined ? {} : { maxCostUsd }),
   };
-}
-
-function validateScanCostLimit(
-  maxCostUsd: number | undefined,
-  model: string,
-): void {
-  if (maxCostUsd === undefined) return;
-  if (estimateScanCost(model, { input_tokens: 0, output_tokens: 0 }) === null) {
-    throw new CodexSecurityError(
-      `A scan cost limit is not available for the configured model: ${model}.`,
-    );
-  }
 }
 
 async function collectResult(
@@ -1436,39 +888,6 @@ async function collectResult(
   });
 }
 
-export function scanAuthentication(
-  environment: ProcessEnvironment,
-  auth: ScanAuthMode = "auto",
-): ScanAuthentication {
-  if (auth === "chatgpt") {
-    return { method: "stored_credentials", verified: false };
-  }
-  const key = environmentApiKeyEntry(environment);
-  if (auth === "api-key" && key === null) {
-    throw new AuthenticationRequiredError(
-      "API-key authentication requires OPENAI_API_KEY or CODEX_API_KEY. " +
-        "Set a valid API key or use '--auth chatgpt'.",
-    );
-  }
-  return key === null
-    ? { method: "stored_credentials", verified: false }
-    : { method: "api_key", source: key.source, verified: false };
-}
-
-function selectedScanEnvironment(
-  environment: ProcessEnvironment,
-  auth: ScanAuthMode = "auto",
-): ProcessEnvironment {
-  if (auth !== "chatgpt") return environment;
-  return Object.fromEntries(
-    Object.entries(environment).filter(
-      ([name]) =>
-        name.toUpperCase() !== "OPENAI_API_KEY" &&
-        name.toUpperCase() !== "CODEX_API_KEY",
-    ),
-  );
-}
-
 function notifyObserver<Arguments extends unknown[]>(
   observerName: ScanObserverName,
   observer: ((...args: Arguments) => void) | undefined,
@@ -1483,61 +902,8 @@ function notifyObserver<Arguments extends unknown[]>(
     .catch(() => {});
 }
 
-function environmentApiKey(environment: ProcessEnvironment): string | null {
-  return environmentApiKeyEntry(environment)?.value ?? null;
-}
-
-function environmentApiKeyEntry(environment: ProcessEnvironment): {
-  source: "OPENAI_API_KEY" | "CODEX_API_KEY";
-  value: string;
-} | null {
-  for (const requested of ["OPENAI_API_KEY", "CODEX_API_KEY"] as const) {
-    const canonical = environment[requested]?.trim();
-    if (canonical) return { source: requested, value: canonical };
-    for (const [name, value] of Object.entries(environment)) {
-      if (name.toUpperCase() === requested && value?.trim())
-        return { source: requested, value: value.trim() };
-    }
-  }
-  return null;
-}
-
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function reconnectAttempt(message: string): [number, number] | null {
-  const match =
-    /^Reconnecting(?:\.\.\.|…)[ \t]+([1-9]\d{0,2})\/([1-9]\d{0,2})(?=[ \t(]|$)/u.exec(
-      message,
-    );
-  if (match === null) return null;
-  const attempt = Number(match[1]);
-  const maxAttempts = Number(match[2]);
-  return attempt <= maxAttempts ? [attempt, maxAttempts] : null;
-}
-
-function reconnectDetails(message: string): ScanReconnectDetails | undefined {
-  const classification = classifyConnectionFailure(message);
-  if (classification !== "rate_limited") {
-    if (classification === "network_error") return { reason: "network" };
-    if (classification === "unauthorized") return { reason: "authentication" };
-    if (classification === "forbidden") return { reason: "authorization" };
-    return undefined;
-  }
-  const delay =
-    /\b(?:try again|retry)\s+in\s+(\d{1,6}(?:\.\d{1,3})?)\s*(?:s\b|seconds?\b)/iu.exec(
-      message,
-    );
-  const retryAfterSeconds = delay === null ? NaN : Number(delay[1]);
-  return {
-    reason: "rate_limit",
-    ...(Number.isFinite(retryAfterSeconds) &&
-    retryAfterSeconds > 0 &&
-    retryAfterSeconds <= 3_600
-      ? { retryAfterSeconds }
-      : {}),
-  };
 }
 
 export function classifyConnectionFailure(
@@ -1585,144 +951,6 @@ export function classifyConnectionFailure(
   return "unknown";
 }
 
-export function scanRuntimeCodexConfig(
-  config: JsonObject,
-  stateDirectory: string,
-): JsonObject {
-  const hardened = structuredClone(config);
-  delete hardened["sandbox_mode"];
-  const configuredPermissions = isRecord(hardened["permissions"])
-    ? hardened["permissions"]
-    : {};
-  return {
-    ...hardened,
-    allow_login_shell: false,
-    default_permissions: SCAN_PERMISSION_PROFILE,
-    permissions: {
-      ...configuredPermissions,
-      [SCAN_PERMISSION_PROFILE]: {
-        filesystem: {
-          ":root": "read",
-          ":workspace_roots": "write",
-          [stateDirectory]: "write",
-        },
-      },
-    },
-  };
-}
-
-export function scanPreflightCodexConfig(config: JsonObject): JsonObject {
-  const safeString = (value: unknown, maxLength: number): value is string =>
-    typeof value === "string" &&
-    value.length > 0 &&
-    value.length <= maxLength &&
-    !/[\u0000-\u001f\u007f]/u.test(value) &&
-    !/(?:^|[^a-z0-9])(?:api[_-]?key|access[_-]?key(?:[_-]?id)?|key|secret|token|env|mcp|set|password|passwd|credential|authorization|bearer)(?:[^a-z0-9]|$)/iu.test(
-      value,
-    );
-  const safeProfileName = (value: unknown): value is string =>
-    safeString(value, 128) && /^[A-Za-z0-9_-]+$/u.test(value);
-  const safeInteger = (value: unknown): value is number =>
-    typeof value === "number" &&
-    Number.isSafeInteger(value) &&
-    value >= 0 &&
-    value <= 1_000_000;
-  const capabilityFeatures = (value: unknown): JsonObject => {
-    if (!isRecord(value)) return {};
-    const result: JsonObject = {};
-    for (const key of ["goals", "multi_agent", "enable_fanout"]) {
-      if (typeof value[key] === "boolean") result[key] = value[key];
-    }
-    const multiAgent = value["multi_agent_v2"];
-    if (typeof multiAgent === "boolean") {
-      result["multi_agent_v2"] = multiAgent;
-    } else if (isRecord(multiAgent)) {
-      const sanitized: JsonObject = {};
-      if (typeof multiAgent["enabled"] === "boolean") {
-        sanitized["enabled"] = multiAgent["enabled"];
-      }
-      const capacity = multiAgent["max_concurrent_threads_per_session"];
-      if (safeInteger(capacity)) {
-        sanitized["max_concurrent_threads_per_session"] = capacity;
-      }
-      if (Object.keys(sanitized).length > 0) {
-        result["multi_agent_v2"] = sanitized;
-      }
-    }
-    return result;
-  };
-  const executionConfig = (source: JsonObject): JsonObject => {
-    const result: JsonObject = {};
-    for (const key of [
-      "model",
-      "model_reasoning_effort",
-      "model_provider",
-      "service_tier",
-    ]) {
-      const value = source[key];
-      if (safeString(value, 512)) result[key] = value;
-    }
-    const features = capabilityFeatures(source["features"]);
-    if (Object.keys(features).length > 0) result["features"] = features;
-    const agents = source["agents"];
-    if (isRecord(agents)) {
-      const sanitized: JsonObject = {};
-      for (const key of ["max_threads", "max_depth"]) {
-        const value = agents[key];
-        if (safeInteger(value)) sanitized[key] = value;
-      }
-      if (Object.keys(sanitized).length > 0) result["agents"] = sanitized;
-    }
-    const multiagent = source["multiagent_config"];
-    if (isRecord(multiagent) && safeInteger(multiagent["max_concurrency"])) {
-      result["multiagent_config"] = {
-        max_concurrency: multiagent["max_concurrency"],
-      };
-    }
-    return result;
-  };
-
-  const result = executionConfig(config);
-  if (safeProfileName(config["profile"])) {
-    result["profile"] = config["profile"];
-  }
-  const profiles = config["profiles"];
-  if (isRecord(profiles)) {
-    const sanitized: JsonObject = {};
-    for (const [name, profile] of Object.entries(profiles).slice(0, 256)) {
-      if (!safeProfileName(name) || !isRecord(profile)) continue;
-      const projected = executionConfig(profile as JsonObject);
-      if (Object.keys(projected).length > 0) sanitized[name] = projected;
-    }
-    if (Object.keys(sanitized).length > 0) result["profiles"] = sanitized;
-  }
-  const rootMarkers = config["project_root_markers"];
-  if (Array.isArray(rootMarkers)) {
-    result["project_root_markers"] = rootMarkers
-      .filter((value): value is string => safeString(value, 256))
-      .slice(0, 64);
-  }
-  const projects = config["projects"];
-  if (isRecord(projects)) {
-    const sanitized: JsonObject = {};
-    for (const [path, project] of Object.entries(projects).slice(0, 256)) {
-      if (!safeString(path, 4096) || !isAbsolute(path) || !isRecord(project)) {
-        continue;
-      }
-      const trust = project["trust_level"];
-      if (trust !== "trusted" && trust !== "untrusted") continue;
-      sanitized[path] = { trust_level: trust };
-    }
-    if (Object.keys(sanitized).length > 0) result["projects"] = sanitized;
-  }
-  if (Buffer.byteLength(JSON.stringify(result), "utf8") > 256 * 1024) {
-    throw new CodexSecurityError(
-      "The sanitized Codex Security preflight config exceeds the size limit.",
-    );
-  }
-  return result;
-}
-
 function requireOutputOutsideRepository(
   repository: string,
   outputDirectory: string,
@@ -1745,7 +973,6 @@ function requireOutputOutsideRepository(
 
 function throwIfAborted(signal?: AbortSignal, scanDir = ""): void {
   if (!signal?.aborted) return;
-  if (signal.reason instanceof ScanCostLimitExceededError) throw signal.reason;
   const message = scanDir
     ? `Codex Security scan was interrupted; partial output remains at ${scanDir}.`
     : "Codex Security scan was interrupted during preparation.";
@@ -1758,16 +985,6 @@ function definedEnvironment(
   return Object.fromEntries(
     Object.entries(environment).filter(
       (entry): entry is [string, string] => entry[1] !== undefined,
-    ),
-  );
-}
-
-function withoutCodexHome(
-  environment: ProcessEnvironment,
-): Record<string, string> {
-  return Object.fromEntries(
-    Object.entries(definedEnvironment(environment)).filter(
-      ([name]) => name.toUpperCase() !== "CODEX_HOME",
     ),
   );
 }

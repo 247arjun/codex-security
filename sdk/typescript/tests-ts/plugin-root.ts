@@ -6,9 +6,7 @@ const sourcePlugin = new URL(
   import.meta.url,
 );
 const bundledPlugin = new URL("../_bundled_plugin/", import.meta.url);
-const hasSourcePlugin = existsSync(
-  new URL(".codex-plugin/plugin.json", sourcePlugin),
-);
+const hasSourcePlugin = existsSync(new URL("plugin.json", sourcePlugin));
 
 export const PLUGIN_ROOT = fileURLToPath(
   hasSourcePlugin ? sourcePlugin : bundledPlugin,

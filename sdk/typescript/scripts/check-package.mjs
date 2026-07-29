@@ -79,7 +79,7 @@ const required = [
   "package/dist/index.js",
   "package/dist/index.d.ts",
   "package/dist/cli.js",
-  "package/_bundled_plugin/.codex-plugin/plugin.json",
+  "package/_bundled_plugin/plugin.json",
 ];
 
 for (const file of required) {
@@ -96,7 +96,7 @@ if (
 ) {
   throw new Error("Plugin projection contract contains invalid paths.");
 }
-const publicManifest = ".codex-plugin/plugin.json";
+const publicManifest = "plugin.json";
 if (!externalOwnedExact.includes(publicManifest)) {
   throw new Error(
     "Plugin projection contract must declare the public manifest as externally owned.",
@@ -136,12 +136,11 @@ const allowedRoot = new Set([
 const distFiles = new Set(
   [
     "api",
-    "auth",
     "bulk-scan-discovery",
     "cli",
     "config",
     "contract",
-    "cost",
+    "copilot",
     "errors",
     "index",
     "knowledge-base",
@@ -154,7 +153,6 @@ const distFiles = new Set(
     "targets",
     "trusted-executable",
     "version",
-    "worker-progress",
   ].flatMap((module) =>
     ["js", "js.map", "d.ts", "d.ts.map"].map(
       (extension) => `package/dist/${module}.${extension}`,

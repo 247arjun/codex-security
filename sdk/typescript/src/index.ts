@@ -1,17 +1,9 @@
 export { CodexSecurity } from "./api.js";
-export { estimateScanCost } from "./cost.js";
-export type { ScanCost } from "./cost.js";
 export type {
   CodexSecurityMetadata,
-  ScanAuthMode,
-  ScanAuthentication,
   ScanOptions,
   ScanPreflight,
-  ScanReconnectDetails,
 } from "./api.js";
-export type { ScanWorkerPhase, ScanWorkerStatus } from "./worker-progress.js";
-export { CodexLoginHandle } from "./auth.js";
-export type { AccountStatus, LoginResult } from "./auth.js";
 
 export {
   AuthenticationRequiredError,
@@ -24,41 +16,37 @@ export {
   OutputInsideProtectedRootError,
   PluginBootstrapError,
   PluginPythonUnavailableError,
-  ScanCostLimitExceededError,
   ScanInterruptedError,
 } from "./errors.js";
 export type { ProtectedScanPathKind } from "./errors.js";
-export {
-  DEFAULT_CODEX_CONFIG,
-  mergedCodexConfig,
-  writeCodexConfig,
+export { DEFAULT_COPILOT_CONFIG, mergedCopilotConfig } from "./config.js";
+export type {
+  CodexSecurityConfig,
+  CopilotReasoningEffort,
+  JsonObject,
+  JsonValue,
 } from "./config.js";
-export type { CodexSecurityConfig, JsonObject, JsonValue } from "./config.js";
+export { runCopilotTurn } from "./copilot.js";
+export type { CopilotTurnOptions, CopilotTurnResult } from "./copilot.js";
 export { loadContract, requireScanFile } from "./contract.js";
 export type { LoadedContract, ScanExpectation } from "./contract.js";
 export type * from "./models.js";
 export { ScanResult } from "./result.js";
 export type { ScanResultOptions, TurnResultMetadata } from "./result.js";
 export {
-  bootstrapPlugin,
   bundledPluginRoot,
   cleanupSdkDirectory,
   createIsolatedHome,
-  createMarketplace,
   extractPluginZip,
-  importAmbientAuth,
-  MARKETPLACE_NAME,
   pluginExecutionEnvironment,
   pluginMetadata,
   PLUGIN_NAME,
   prepareOutputDir,
-  resolveCodexCommand,
   resolvePluginPath,
   resolvePluginPython,
   validateOutputDir,
 } from "./runtime.js";
 export type {
-  CodexCommand,
   PluginInstall,
   PluginPythonOptions,
   ProcessEnvironment,
@@ -71,4 +59,4 @@ export {
   validateMode,
 } from "./targets.js";
 export type { NormalizedTarget, ScanMode, ScanTarget } from "./targets.js";
-export { BUNDLED_PLUGIN_VERSION, VERSION } from "./version.js";
+export { ACP_SDK_VERSION, BUNDLED_PLUGIN_VERSION, VERSION } from "./version.js";

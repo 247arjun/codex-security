@@ -1,6 +1,6 @@
 {
   "externalOwnedExact": [
-    ".codex-plugin/plugin.json",
+    "plugin.json",
     "OWNERS"
   ],
   "shippedExact": [
@@ -14,7 +14,6 @@
     "mcp/server.mjs",
     "mcp/server.mjs.br.part-000",
     "mcp/server.mjs.br.part-001",
-    "preflight/capability-profiles.toml",
     "references/config-preflight.md",
     "references/final-report.md",
     "references/finding-detail-fields.md",
@@ -27,7 +26,6 @@
     "schemas/coverage.schema.json",
     "schemas/findings.schema.json",
     "schemas/scan-manifest.schema.json",
-    "scripts/config_preflight.py",
     "scripts/deep_scan_config.py",
     "scripts/deep_scan_workbench.py",
     "scripts/filesystem_identity.py",
