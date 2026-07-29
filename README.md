@@ -25,6 +25,23 @@ npx codex-security scan .
 Copilot owns authentication, model access, and inference. `OPENAI_API_KEY` and
 `CODEX_API_KEY` are not read by Codex Security.
 
+## CLI usage
+
+```bash
+npx codex-security scan /path/to/repository
+npx codex-security scan . --path src --path tests
+npx codex-security scan . --diff origin/main
+npx codex-security scan . --output-dir /safe/results
+npx codex-security scan . --dry-run
+npx codex-security bulk-scan repositories.csv --output-dir /safe/scans
+npx codex-security scans list .
+```
+
+Run `npx codex-security <command> --help` for complete options. The
+[package documentation](sdk/typescript/README.md) covers SDK usage, scan
+targets, state, model configuration, ACP permissions, and the local-only
+container limitation.
+
 Scan history is stored in the Codex Security workbench state directory. Set
 `CODEX_SECURITY_STATE_DIR` to a writable directory outside the repository when
 needed.
