@@ -4,16 +4,11 @@ Use this procedure for a standard repository or scoped-path scan. Review every f
 
 ## File Inventory And Progress
 
-Create the file list before review:
-
-```text
-mkdir -p "<discovery_dir>"
-(cd "<repo_root>" && rg --files --hidden --glob '!.git/**' -- "<scope>" | LC_ALL=C sort) > "<discovery_dir>/in_scope_files.txt"
-```
+Create the file list before review with `codex_security_list_files`, then write
+the sorted repository-relative inventory below `artifacts/02_discovery` with
+`codex_security_write_file`.
 
 Keep repository-relative paths in artifacts. Do not skip a file just because it is educational, an example, a demo, a fixture, or a test. Include it when it contains runnable behavior such as a route, parser, or template. List binary or generated files that could not be reviewed. Because every file is reviewed, do not create ranking or deep-review worklists.
-
-For an app scan, keep `reviewItemsTotal` at zero while building the file list. Then publish the file count, review files in batches, and update `reviewItemsCompleted` after each batch.
 
 ## Discover And Combine Once
 
@@ -21,11 +16,10 @@ Review every listed file from start to finish. Read nearby code when needed to u
 
 Do not stop reviewing a file after finding one bug.
 
-Write raw candidates to one or more temporary JSONL files, then combine them:
-
-```text
-<python_command> <plugin_dir>/scripts/normalize_candidates.py --input <candidate-source> [<candidate-source> ...] --out <discovery_dir>/candidate_ledger.jsonl --repo-root <repo_root> --in-scope-files <discovery_dir>/in_scope_files.txt
-```
+Write raw candidates to one or more JSONL files below
+`artifacts/02_discovery`. When normalization is needed, call
+`codex_security_run_helper` with `normalize_candidates.py`, absolute paths from
+the host root mapping, and the helper's documented arguments.
 
 Each raw candidate row uses only these fields:
 

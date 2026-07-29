@@ -205,7 +205,7 @@ describe("multiscan", () => {
     ]);
   });
 
-  test("records each completed scan's cost in the resumable ledger", async () => {
+  test("does not persist provider-specific cost data in the resumable ledger", async () => {
     const paths = await fixture();
     const source = await repository(paths.root, "priced");
     await writeFile(
@@ -230,9 +230,9 @@ describe("multiscan", () => {
       ),
     );
 
-    expect(await results(summary.resultsPath)).toMatchObject([
-      { id: "priced", status: "completed", cost },
-    ]);
+    const [receipt] = await results(summary.resultsPath);
+    expect(receipt).toMatchObject({ id: "priced", status: "completed" });
+    expect(receipt).not.toHaveProperty("cost");
   });
 
   test("rejects malformed CSV and duplicate headers before starting scans", async () => {

@@ -825,7 +825,7 @@ def _populate_unsealed_target_binding(
 ) -> None:
     """Replace workbench-owned target coordinates without retaining incompatible drafts."""
 
-    target_kind = target.get("kind")
+    target_kind = target_binding.get("kind", target.get("kind"))
     required_coordinates = (
         TARGET_REQUIRED_COORDINATE_FIELDS.get(target_kind, set())
         if isinstance(target_kind, str)

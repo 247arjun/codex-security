@@ -64,11 +64,11 @@ describe("ScanResult", () => {
     expect(result.toJSON()).toMatchObject({
       scanDir: "/scan",
       threadId: "thread",
-      cost: null,
     });
+    expect(result.toJSON()).not.toHaveProperty("cost");
   });
 
-  test("includes the model and estimated cost in machine-readable results", () => {
+  test("includes turn metadata without provider-specific cost estimates", () => {
     const result = new ScanResult({
       manifest,
       findings,
@@ -85,8 +85,8 @@ describe("ScanResult", () => {
       },
     });
 
-    expect(result.cost?.estimatedUsd).toBe(0.00625);
-    expect(result.toJSON()["cost"]).toEqual(result.cost);
+    expect(result.toJSON()["turn"]).toEqual(result.turnResult);
+    expect(result.toJSON()).not.toHaveProperty("cost");
   });
 
   test("discovers SARIF at its canonical scan path", async () => {

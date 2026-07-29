@@ -98,6 +98,7 @@ from workbench_target import (
     git_submodule_paths,
     git_target_metadata,
     git_worktree_context,
+    revision_diff_content_digest,
     worktree_content_digest,
     worktree_content_digest_for_context,
 )
@@ -150,8 +151,7 @@ def state_dir() -> Path:
     state_dir = os.environ.get("CODEX_SECURITY_STATE_DIR")
     if state_dir:
         return Path(state_dir).expanduser().resolve()
-    codex_home = Path(os.environ.get("CODEX_HOME", "~/.codex")).expanduser()
-    return (codex_home / "state" / "plugins" / "codex-security").resolve()
+    return (Path.home() / ".codex-security").resolve()
 
 
 def database_path() -> Path:
@@ -634,10 +634,12 @@ def workbench_completion_binding(scan: sqlite3.Row, completed_at: str) -> dict[s
         "targetId": target_contract["targetId"],
         "displayName": target_contract["displayName"],
     }
+    if len(target_contract["allowedKinds"]) == 1:
+        target["kind"] = target_contract["allowedKinds"][0]
     if scan["mode"] == "diff":
         target["baseRevision"] = scan["diff_base_revision"]
         target["headRevision"] = scan["diff_head_revision"]
-        if scan["diff_target_kind"] == "working_tree" and scan["diff_content_digest"]:
+        if scan["diff_content_digest"]:
             target["snapshotDigest"] = scan["diff_content_digest"]
     else:
         if scan["target_revision"] != "unversioned":
@@ -705,13 +707,10 @@ def verify_manifest_binding(scan: sqlite3.Row, manifest: dict[str, Any]) -> None
             raise SystemExit(
                 "scan-manifest.json target headRevision must match the workbench diff target."
             )
-        if (
-            scan["diff_target_kind"] == "working_tree"
-            and target.get("snapshotDigest") != scan["diff_content_digest"]
-        ):
+        if target.get("snapshotDigest") != scan["diff_content_digest"]:
             raise SystemExit(
                 "scan-manifest.json target snapshotDigest must match the selected "
-                "working-tree contents."
+                "diff contents."
             )
     scope = manifest_scan.get("scope")
     if not isinstance(scope, dict):
@@ -1598,6 +1597,10 @@ def register_cli_scan(connection: sqlite3.Connection, args: argparse.Namespace) 
             if head != current_head:
                 raise SystemExit("Working-tree HEAD changed before the scan started.")
             diff_target["contentDigest"] = worktree_content_digest(repository)
+        else:
+            diff_target["contentDigest"] = revision_diff_content_digest(
+                repository, base, head
+            )
     mode = "diff" if diff_target is not None else recipe["mode"]
     target_identity = scan_target_identity(repository, diff_target)
     scope_file_count = (

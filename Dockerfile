@@ -48,8 +48,8 @@ RUN groupadd --gid 10001 codex-security \
     && mkdir -p /input /output /state \
     && chown 10001:10001 /output /state
 
-ENV CODEX_HOME=/state \
-    CODEX_SECURITY_STATE_DIR=/output/.codex-security-state \
+ENV CODEX_SECURITY_STATE_DIR=/output/.codex-security-state \
+    COPILOT_HOME=/state/.copilot \
     GIT_TERMINAL_PROMPT=0 \
     HOME=/state \
     PYTHON=/usr/bin/python3

@@ -491,9 +491,16 @@ def run_git_changed_paths(repo: Path, diff_args: list[str]) -> list[tuple[Path, 
     result = subprocess.run(
         [
             "git",
+            "--no-optional-locks",
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "diff.external=",
             "-C",
             str(repo),
             "diff",
+            "--no-ext-diff",
+            "--no-textconv",
             "--name-status",
             "-z",
             "--diff-filter=ACMRD",
@@ -521,11 +528,13 @@ def run_git_changed_paths(repo: Path, diff_args: list[str]) -> list[tuple[Path, 
 
 
 def git_changed_paths(repo: Path, base: str, head: str, mode: str) -> list[tuple[Path, str]]:
+    if base.startswith("-") or head.startswith("-"):
+        raise SystemExit("Git revisions must not begin with '-'")
     if mode == "revisions":
-        return run_git_changed_paths(repo, [f"{base}..{head}"])
+        return run_git_changed_paths(repo, [f"{base}..{head}", "--"])
     if mode == "local-patch":
-        unstaged = run_git_changed_paths(repo, [base])
-        staged = run_git_changed_paths(repo, ["--cached", base])
+        unstaged = run_git_changed_paths(repo, [base, "--"])
+        staged = run_git_changed_paths(repo, ["--cached", base, "--"])
         combined = dict(staged)
         combined.update(unstaged)
         return sorted(combined.items())

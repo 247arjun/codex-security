@@ -136,12 +136,12 @@ const allowedRoot = new Set([
 const distFiles = new Set(
   [
     "api",
-    "auth",
     "bulk-scan-discovery",
     "cli",
     "config",
     "contract",
-    "cost",
+    "copilot",
+    "copilot-tools",
     "errors",
     "index",
     "knowledge-base",

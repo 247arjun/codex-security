@@ -58,10 +58,9 @@ describe("TypeScript package skeleton", () => {
     const client = new CodexSecurity({ pluginPath: "/tmp/plugin" });
     expect(client.config.pluginPath).toBe("/tmp/plugin");
     expect(client.metadata).toEqual({
-      sdk: "@openai/codex-sdk",
-      sdkVersion: packageJson.dependencies["@openai/codex-sdk"],
-      executable: "@openai/codex",
-      executableVersion: packageJson.dependencies["@openai/codex"],
+      sdk: "@github/copilot-sdk",
+      sdkVersion: packageJson.dependencies["@github/copilot-sdk"],
+      runtime: "bundled",
     });
     expect(new CodexSecurityError("failure").name).toBe("CodexSecurityError");
     await client.close();
@@ -88,5 +87,24 @@ describe("TypeScript package skeleton", () => {
     expect(scanHelpOutput.text()).toContain(
       "Usage: codex-security scan [repository]",
     );
+
+    const filteredInfoOutput = capture();
+    expect(
+      await main(
+        ["info", "--format", "json", "--filter-output", "copilotSdkVersion"],
+        filteredInfoOutput.stream,
+        stderr.stream,
+      ),
+    ).toBe(0);
+    expect(typeof JSON.parse(filteredInfoOutput.text())).toBe("string");
+
+    const staleInfoOutput = capture();
+    expect(
+      await main(
+        ["info", "--format", "json", "--filter-output", "codexSdkVersion"],
+        staleInfoOutput.stream,
+        stderr.stream,
+      ),
+    ).toBe(2);
   });
 });

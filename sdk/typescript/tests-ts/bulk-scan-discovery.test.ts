@@ -10,11 +10,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Octokit } from "@octokit/core";
 import { afterEach, describe, expect, test } from "bun:test";
+import { main } from "../src/cli.js";
 import {
   runBulkScanWizard,
   type BulkScanDiscoveryDependencies,
   type BulkScanPrompt,
 } from "../src/bulk-scan-discovery.js";
+import { capture, dependencies as cliDependencies } from "./cli-fixtures.js";
 
 const temporaryDirectories: string[] = [];
 const NOW = Date.parse("2026-07-22T12:00:00.000Z");
@@ -206,6 +208,56 @@ function discoveryDependencies(
 }
 
 describe("bulk scan repository discovery", () => {
+  test("interactive discovery accepts every declared bulk option", async () => {
+    const root = await temporaryDirectory();
+    const prompt = new FakePrompt();
+    prompt.interactive = false;
+    const output = capture();
+    const errorOutput = capture();
+    const status = await main(
+      [
+        "bulk-scan",
+        "--workers",
+        "2",
+        "--mode",
+        "deep",
+        "--model",
+        "copilot-model",
+        "--reasoning-effort",
+        "high",
+        "--max-attempts",
+        "3",
+        "--output-dir",
+        join(root, "output"),
+        "--plugin-path",
+        join(root, "plugin"),
+        "--python",
+        "/usr/bin/python3",
+      ],
+      output.stream,
+      errorOutput.stream,
+      cliDependencies({
+        currentDirectory: root,
+        bulkScan: {
+          prompt,
+          now: () => NOW,
+          currentDirectory: () => root,
+          createGitHub: async () => {
+            throw new Error("GitHub discovery should not start.");
+          },
+        },
+      }),
+    );
+
+    expect(status).toBe(2);
+    expect(errorOutput.text()).toContain(
+      "Interactive repository selection requires a terminal.",
+    );
+    expect(errorOutput.text()).not.toContain(
+      "Run 'codex-security bulk-scan [--model MODEL]'",
+    );
+  });
+
   test("discovers active public, private, and internal repositories with Octokit", async () => {
     const root = await temporaryDirectory();
     const { dependencies, prompt, hosts, requests } =

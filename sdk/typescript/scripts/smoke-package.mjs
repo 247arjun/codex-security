@@ -212,6 +212,25 @@ try {
   );
   assert.equal(installedManifest.name, packageManifest.name);
   assert.equal(installedManifest.version, packageManifest.version);
+  const copilotRuntime = join(
+    consumer,
+    "node_modules",
+    "@github",
+    "copilot",
+    "npm-loader.js",
+  );
+  assert.equal(
+    (await stat(copilotRuntime)).isFile(),
+    true,
+    "Installed package must include the Copilot runtime loader.",
+  );
+  assert.match(
+    run(process.execPath, [copilotRuntime, "--version"], {
+      cwd: consumer,
+      capture: true,
+    }),
+    /GitHub Copilot CLI/u,
+  );
 
   assert.deepEqual(
     await pluginFiles(join(installedRoot, "_bundled_plugin")),

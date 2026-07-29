@@ -7,7 +7,6 @@ import type {
   CoverageDocument,
   FindingsDocument,
   JsonObject,
-  ScanCost,
   ScanManifest,
   ScanPreflight,
   SeverityLevel,
@@ -147,7 +146,6 @@ export function fakePreflight(
     target: { kind: "repository", paths: [] },
     mode: "standard",
     outputDir: null,
-    authentication: { method: "stored_credentials", verified: false },
     model: "gpt-5.6-sol",
     reasoningEffort: "xhigh",
   };
@@ -250,7 +248,6 @@ export function dependencies(
     environment?: NodeJS.ProcessEnv;
     signals?: FakeSignals;
     result?: ScanResult;
-    costUpdates?: ScanCost[];
     workerStatuses?: import("../src/index.js").ScanWorkerStatus[];
   } = {},
 ): MainDependencies {
@@ -266,11 +263,6 @@ export function dependencies(
       options.onRun?.();
       if (!signal?.aborted) {
         (runOptions as { onScanStarted?: () => void }).onScanStarted?.();
-        for (const cost of options.costUpdates ?? []) {
-          (
-            runOptions as { onCost?: (cost: Readonly<ScanCost>) => void }
-          ).onCost?.(cost);
-        }
         for (const status of options.workerStatuses ?? []) {
           (
             runOptions as {
@@ -303,7 +295,7 @@ export function dependencies(
       signals.remove(signal, listener),
     writeSynchronously: (stream, value) => stream.write(value),
     forceExit: () => {},
-    runCodex: async (args) => options.onCodex?.(args) ?? 0,
+    runCopilot: async (args) => options.onCodex?.(args) ?? 0,
     ...(options.bulkScan === undefined ? {} : { bulkScan: options.bulkScan }),
     runWorkbench: async (args) =>
       (await options.onWorkbench?.(args)) ?? { scans: [] },

@@ -490,10 +490,8 @@ describe("CLI workbench", () => {
     let repository: string | undefined;
     let options: Record<string, unknown> | undefined;
     const savedConfig = {
-      model: "gpt-original",
-      model_reasoning_effort: "high",
-      features: { goals: true },
-      agents: { max_threads: 6 },
+      model: "copilot-model",
+      reasoningEffort: "high",
     };
     expect(
       await main(
@@ -522,7 +520,7 @@ describe("CLI workbench", () => {
         }),
       ),
     ).toBe(0);
-    expect(config?.codexOverrides).toEqual(savedConfig);
+    expect(config).toMatchObject(savedConfig);
     expect(repository).toBe("/original/repository");
     expect(options).toMatchObject({
       target: ["src", "packages/core"],

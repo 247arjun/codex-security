@@ -1,5 +1,5 @@
-import type { ThreadOptions, TurnOptions } from "@openai/codex-sdk";
 import { describe, expect, test } from "bun:test";
+import type { CopilotTurnOptions } from "../src/copilot.js";
 import {
   matchScanFindings,
   type ScanComparisonInput,
@@ -11,30 +11,28 @@ function finding(occurrenceId: string): ScanComparisonInput["before"][number] {
   return { occurrenceId };
 }
 
-function fakeCodex(response: unknown) {
+function fakeCopilot(response: unknown) {
   const calls: {
     prompt?: string;
-    threadOptions?: ThreadOptions;
-    turnOptions?: TurnOptions;
-  } = {};
-  const codex: NonNullable<ScanComparisonOptions["codex"]> = {
-    startThread(options) {
-      calls.threadOptions = options;
+    turn?: CopilotTurnOptions;
+    closed: boolean;
+  } = { closed: false };
+  const copilot: NonNullable<ScanComparisonOptions["copilot"]> = {
+    async runTurn(options) {
+      calls.turn = options;
+      calls.prompt = options.prompt;
       return {
-        async run(prompt, turnOptions) {
-          calls.prompt = prompt;
-          calls.turnOptions = turnOptions;
-          return {
-            finalResponse:
-              typeof response === "string"
-                ? response
-                : JSON.stringify(response),
-          };
-        },
+        sessionId: "comparison-session",
+        status: "completed",
+        finalResponse:
+          typeof response === "string" ? response : JSON.stringify(response),
       };
     },
+    async close() {
+      calls.closed = true;
+    },
   };
-  return { codex, calls };
+  return { copilot, calls };
 }
 
 describe("semantic scan comparison", () => {
@@ -60,32 +58,28 @@ describe("semantic scan comparison", () => {
         },
       ],
     } satisfies ScanComparisonResult;
-    const { codex, calls } = fakeCodex(result);
+    const { copilot, calls } = fakeCopilot(result);
     const controller = new AbortController();
 
     expect(
       await matchScanFindings(input, {
-        codex,
+        copilot,
         model: "comparison-model",
         reasoningEffort: "high",
         signal: controller.signal,
         workingDirectory: "/tmp/comparison",
       }),
     ).toEqual(result);
-    expect(calls.threadOptions).toEqual({
+    expect(calls.turn?.session).toMatchObject({
       model: "comparison-model",
-      modelReasoningEffort: "high",
-      sandboxMode: "read-only",
-      approvalPolicy: "never",
-      networkAccessEnabled: false,
-      webSearchMode: "disabled",
+      reasoningEffort: "high",
       workingDirectory: "/tmp/comparison",
-      skipGitRepoCheck: true,
+      enableSkills: false,
+      enableHostGitOperations: false,
+      enableSessionStore: false,
+      remoteSession: "off",
     });
-    expect(calls.turnOptions).toMatchObject({ signal: controller.signal });
-    expect(calls.turnOptions?.outputSchema).toMatchObject({
-      required: ["matches", "uncertain"],
-    });
+    expect(calls.turn?.signal).toBe(controller.signal);
     expect(calls.prompt).toContain(
       "same underlying root cause and remediation",
     );
@@ -98,9 +92,9 @@ describe("semantic scan comparison", () => {
   });
 
   test("rejects malformed model JSON", async () => {
-    const { codex } = fakeCodex("not-json");
+    const { copilot } = fakeCopilot("not-json");
     await expect(
-      matchScanFindings({ before: [], after: [] }, { codex }),
+      matchScanFindings({ before: [], after: [] }, { copilot }),
     ).rejects.toThrow("invalid JSON");
   });
 
@@ -128,11 +122,11 @@ describe("semantic scan comparison", () => {
     } satisfies ScanComparisonResult;
 
     await expect(
-      matchScanFindings(input, { codex: fakeCodex(response).codex }),
+      matchScanFindings(input, { copilot: fakeCopilot(response).copilot }),
     ).rejects.toThrow("invalid uncertain pair");
     expect(
       await matchScanFindings(input, {
-        codex: fakeCodex(response).codex,
+        copilot: fakeCopilot(response).copilot,
         allowHistoricalUncertainty: true,
       }),
     ).toEqual(response);
@@ -192,11 +186,11 @@ describe("semantic scan comparison", () => {
       error: "duplicate uncertain pair",
     },
   ])("rejects $label", async ({ result, error }) => {
-    const { codex } = fakeCodex(result);
+    const { copilot } = fakeCopilot(result);
     await expect(
       matchScanFindings(
         { before: [finding("before-1")], after: [finding("after-1")] },
-        { codex },
+        { copilot },
       ),
     ).rejects.toThrow(error);
   });

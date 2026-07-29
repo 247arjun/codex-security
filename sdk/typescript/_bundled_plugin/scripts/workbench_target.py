@@ -14,9 +14,6 @@ from typing import Any
 
 # Some plugin hosts launch Python with safe-path isolation enabled.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from workbench_constants import GIT_REPOSITORY_ENVIRONMENT
-
-
 def git_output(
     target: Path,
     *args: str,
@@ -48,11 +45,26 @@ def git_command(
     if (git_dir is None) != (work_tree is None):
         raise ValueError("git_dir and work_tree must be provided together")
     environment = os.environ.copy()
-    for name in GIT_REPOSITORY_ENVIRONMENT:
-        environment.pop(name, None)
+    for name in tuple(environment):
+        if name.upper().startswith("GIT_"):
+            environment.pop(name, None)
     environment["GIT_LITERAL_PATHSPECS"] = "1"
-    # Repository-local config is untrusted; fsmonitor may name an executable hook.
-    command = ["git", "-c", "core.fsmonitor=false", "-C", str(target)]
+    environment["GIT_OPTIONAL_LOCKS"] = "0"
+    environment["GIT_PAGER"] = "cat"
+    environment["GIT_TERMINAL_PROMPT"] = "0"
+    # Repository-local config is untrusted; fsmonitor and diff drivers may name executables.
+    command = [
+        "git",
+        "--no-optional-locks",
+        "-c",
+        "core.fsmonitor=false",
+        "-c",
+        "diff.external=",
+        "-c",
+        "core.pager=cat",
+        "-C",
+        str(target),
+    ]
     if git_dir is not None and work_tree is not None:
         command.extend(["--git-dir", str(git_dir), "--work-tree", str(work_tree)])
     full_command = [*command, *args]
@@ -82,6 +94,26 @@ def worktree_content_digest(target: Path) -> str:
     require_clean_submodule_worktrees(target)
     repository, pathspec = git_worktree_context(target)
     return worktree_content_digest_for_context(repository, pathspec)
+
+
+def revision_diff_content_digest(repository: Path, base: str, head: str) -> str:
+    tracked = git_bytes(
+        repository,
+        "diff",
+        "--binary",
+        "--full-index",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--ignore-submodules=none",
+        f"{base}..{head}",
+        "--",
+    )
+    if tracked is None:
+        raise SystemExit("Could not bind the selected revision diff contents.")
+    digest = hashlib.sha256()
+    update_digest_field(digest, b"format", b"codex-security-snapshot/v1")
+    update_digest_field(digest, b"tracked-diff", tracked)
+    return f"codex-security-snapshot/v1:sha256:{digest.hexdigest()}"
 
 
 def worktree_content_digest_for_context(

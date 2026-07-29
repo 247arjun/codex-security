@@ -6,6 +6,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 import { InvalidTargetError } from "./errors.js";
 import { resolveTrustedExecutable } from "./trusted-executable.js";
+import type { TrustedExecutable } from "./trusted-executable.js";
 
 const execFile = promisify(execFileCallback);
 const UNSUPPORTED_GIT_ENVIRONMENT = new Set([
@@ -354,13 +355,7 @@ async function gitOutput(
   signal?: AbortSignal,
 ): Promise<string> {
   throwIfAborted(signal);
-  const command = await resolveTrustedExecutable(
-    "git",
-    isolatedGitEnvironment(),
-    await outermostGitMarkerRoot(repository, signal),
-  );
-  if (command === null)
-    throw new Error("Git is not available on a trusted PATH.");
+  const command = await trustedGitCommand(repository, process.env, signal);
   throwIfAborted(signal);
   const { stdout } = await execFile(
     command.executable,
@@ -372,6 +367,22 @@ async function gitOutput(
     },
   );
   return stdout.trim();
+}
+
+export async function trustedGitCommand(
+  repository: string,
+  environment: NodeJS.ProcessEnv = process.env,
+  signal?: AbortSignal,
+): Promise<TrustedExecutable> {
+  throwIfAborted(signal);
+  const command = await resolveTrustedExecutable(
+    "git",
+    isolatedGitEnvironment(environment),
+    await outermostGitMarkerRoot(repository, signal),
+  );
+  if (command === null)
+    throw new Error("Git is not available on a trusted PATH.");
+  return command;
 }
 
 async function outermostGitMarkerRoot(
@@ -394,8 +405,10 @@ async function outermostGitMarkerRoot(
   }
 }
 
-function isolatedGitEnvironment(): NodeJS.ProcessEnv {
-  const environment = { ...process.env };
+function isolatedGitEnvironment(
+  inherited: NodeJS.ProcessEnv,
+): NodeJS.ProcessEnv {
+  const environment = { ...inherited };
   for (const name of Object.keys(environment)) {
     if (name.toUpperCase().startsWith("GIT_")) {
       delete environment[name];
